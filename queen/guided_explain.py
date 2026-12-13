@@ -268,7 +268,6 @@ def rebuild(path, an, Translator):
 
 
 def build_record(rec, board, target, sel, n_tried, methods_tried, an, Translator):
-    tr = Translator(board.turn)
     out = {**rec, 'target_uci': target.uci(), 'target_san': board.san(target)}
     empty = {v: '' for v in SECTION_NAMES.values()}
     if sel is None or sel['assess']['tier'] == 'none':
