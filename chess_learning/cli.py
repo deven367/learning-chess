@@ -101,7 +101,7 @@ def cmd_all(args):
 
 def cmd_web(args):
     """Build the static study app bundle; `serve` also starts a local web server."""
-    from .web import build_bundle, serve
+    from .web import PROGRESS_DEFAULT, build_bundle, serve
 
     out = Path(args.out)
     if args.action == "build" or not args.no_build or not (out / "data" / "index.json").exists():
@@ -115,7 +115,8 @@ def cmd_web(args):
         for name, size in st["sizes"].items():
             print(f"  {name:<28} {size / 1024:>9.1f} KiB")
     if args.action == "serve":
-        serve(out, args.host, args.port)
+        serve(out, args.host, args.port, progress=Path(args.progress) if args.progress else PROGRESS_DEFAULT,
+              strict_port=args.strict_port)
 
 
 def main(argv=None):
@@ -173,6 +174,9 @@ def main(argv=None):
     ws.add_argument("--host", default="127.0.0.1")
     ws.add_argument("--port", type=int, default=8765)
     ws.add_argument("--no-build", action="store_true", help="serve the existing bundle without rebuilding")
+    ws.add_argument("--progress", help="study-progress store shared by all browsers via /api/progress "
+                                       "(default: work/study_progress.json in the repo)")
+    ws.add_argument("--strict-port", action="store_true", help="fail if --port is taken instead of trying the next ports")
     wp.set_defaults(func=cmd_web, no_build=False)
     args = p.parse_args(argv)
     args.func(args)
