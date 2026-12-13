@@ -328,6 +328,12 @@ def _trend_cell(t: dict) -> str:
     return f"{t['arrow']} {t['recent_per100']:.1f} vs {t['prior_per100']:.1f}"
 
 
+def _practice_cell(pr: dict) -> str:
+    """chess.com themes that are likely still there, plus the free lichess theme (always)."""
+    li = f"[lichess: {pr['lichess']['theme']}]({pr['lichess']['url']})"
+    return f"chess.com: {' / '.join(pr['chesscom']['themes'])}; {li}" if pr["chesscom"]["themes"] else li
+
+
 def patterns_section(pj: dict, n: int = 12, n_examples: int = 3) -> list[str]:
     """'Recurring patterns' from work/patterns.json (chess-learning patterns)."""
     from .patterns import example_line
@@ -344,11 +350,11 @@ def patterns_section(pj: dict, n: int = 12, n_examples: int = 3) -> list[str]:
           f"{t['prior_games']} games before (↑ more often = worse, ↓ better, → no significant change). ★ = repeated: ≥{prm['min_occ']} times in ≥{prm['min_games']} games and "
           f"still seen in the last {pj['window_days']} days. One-page version: `patterns.md`.", "",
           table(["#", "pattern", "missed", "allowed", "games", "pts/100 games", "win chance/100", "trend (90 d)",
-                 "practice on chess.com"],
+                 "practice (chess.com / lichess)"],
                 [[p["rank"], f"{p['name']}{' ★' if p['repeated'] else ''}", p["missed"]["occurrences"],
                   p["allowed"]["occurrences"], p["games"], f"{p['points_per_100']:.1f}", f"{p['chance_per_100']:.1f}",
                   _trend_cell(p["trend"]),
-                  " / ".join(p["practice"]["chesscom_themes"]) or "rated puzzles"] for p in pj["patterns"][:n]]), ""]
+                  _practice_cell(p["practice"])] for p in pj["patterns"][:n]]), ""]
     if pj["summary"]["top_repeated"]:
         md += ["**Practise first:**", ""]
         md += [f"{i}. {s['advice']}" for i, s in enumerate(pj["summary"]["top_repeated"], 1)]

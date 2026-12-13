@@ -13,6 +13,7 @@ import pytest
 from chess_learning.cli import main
 from chess_learning.engine import find_stockfish
 from chess_learning.games import load_games
+from chess_learning import patterns as P
 from chess_learning.patterns import CONTEXT, MOTIFS
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
@@ -159,6 +160,11 @@ def test_patterns_outputs_and_cache(run):
     md = (tmp / "out" / "patterns.md").read_text()
     assert md.startswith("# Your top patterns to practice on chess.com this month")
     assert "| " not in md  # phone-readable: no tables
+    assert "lichess.org/training/" in md  # every practice line carries the free lichess theme
+    removed = set(P.CHESSCOM_REMOVED)
+    assert all(not removed & set(p["practice"]["chesscom_themes"]) and p["practice"]["lichess_theme"] in P.LICHESS_THEMES
+               for p in pj["patterns"])
+    assert all(not removed & set(s["chesscom_themes"]) for s in pj["summary"]["top_repeated"])
     # a re-run reuses the cached null-move searches and gives the same patterns
     main(["patterns", *args, "--engine", _stockfish()])
     pj2 = json.loads((tmp / "work" / "patterns.json").read_text())
