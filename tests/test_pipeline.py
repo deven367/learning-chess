@@ -13,6 +13,7 @@ import pytest
 from chess_learning.cli import main
 from chess_learning.engine import find_stockfish
 from chess_learning.games import load_games
+from chess_learning.patterns import CONTEXT, MOTIFS
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
 REPO = Path(__file__).resolve().parents[1]
@@ -88,7 +89,8 @@ def test_report_without_queen(run):
     tmp, _ = run
     md = (tmp / "out" / "report.md").read_text()
     for section in ("## Top 5 things to fix", "## Rating trend", "## Openings", "## Errors by phase", "## How games end",
-                    "## Time management", "## Conversion and comebacks", "## Study these positions"):
+                    "## Time management", "## Conversion and comebacks", "## Study these positions",
+                    "## Recurring patterns"):
         assert section in md
     assert "Model (" not in md
     html = (tmp / "out" / "report.html").read_text()
@@ -127,3 +129,44 @@ def test_report_with_queen(run, tmp_path):
     # a missing queen file degrades gracefully
     main(["report", *args[:4], "--out", str(out), "--queen", str(tmp_path / "nope.jsonl")])
     assert "Model (" not in (out / "report.md").read_text()
+
+
+def test_patterns_outputs_and_cache(run):
+    tmp, args = run
+    pj = json.loads((tmp / "work" / "patterns.json").read_text())
+    assert {"schema_version", "generated", "user", "time_class", "params", "engine", "as_of", "window_days", "months",
+            "totals", "summary", "patterns", "context", "seconds"} <= set(pj)
+    assert pj["schema_version"] == 1 and pj["time_class"] == "rapid" and pj["params"]["min_class"] == "mistake"
+    t = pj["totals"]
+    occs = [json.loads(line) for line in (tmp / "work" / "pattern_occurrences.jsonl").read_text().splitlines()]
+    assert t["games"] == 18 and t["errors"] == len(occs) > 0
+    assert t["tactical"] + t["unclassified"] == t["errors"]
+    assert len({o["id"] for o in occs}) == len(occs)
+    for o in occs:
+        board = chess.Board(o["fen"])
+        assert board.turn == (chess.WHITE if o["color"] == "white" else chess.BLACK)
+        assert chess.Move.from_uci(o["played_uci"]) in board.legal_moves
+        assert set(o["missed"]) | set(o["allowed"]) <= set(MOTIFS) and set(o["context"]) <= set(CONTEXT)
+        assert o["classification"] in ("mistake", "blunder") and "_facts" not in o
+        assert ("unclassified" in o["context"]) == (not o["missed"] and not o["allowed"])
+    ranks = [p["rank"] for p in pj["patterns"]]
+    assert ranks == list(range(1, len(ranks) + 1))
+    assert [p["rank_score"] for p in pj["patterns"]] == sorted((p["rank_score"] for p in pj["patterns"]), reverse=True)
+    for p in pj["patterns"]:
+        assert len(p["monthly"]) == len(pj["months"]) and len(p["examples"]) <= 5
+        assert p["occurrences"] <= p["missed"]["occurrences"] + p["allowed"]["occurrences"]
+    assert len(pj["summary"]["top_repeated"]) <= 3
+    md = (tmp / "out" / "patterns.md").read_text()
+    assert md.startswith("# Your top patterns to practice on chess.com this month")
+    assert "| " not in md  # phone-readable: no tables
+    # a re-run reuses the cached null-move searches and gives the same patterns
+    main(["patterns", *args, "--engine", _stockfish()])
+    pj2 = json.loads((tmp / "work" / "patterns.json").read_text())
+    assert pj2["engine"]["searched"] == 0
+    assert pj2["engine"]["cached"] == pj["engine"]["cached"] + pj["engine"]["searched"]
+    assert pj2["patterns"] == pj["patterns"] and pj2["totals"] == pj["totals"]
+    # without the engine the static rules still produce a valid file
+    main(["patterns", *args[:4], "--out", str(tmp / "out_noengine"), "--no-engine", "--min-class", "blunder"])
+    pj3 = json.loads((tmp / "work" / "patterns.json").read_text())
+    assert pj3["params"]["engine"] is False and pj3["params"]["min_class"] == "blunder"
+    assert pj3["totals"]["errors"] <= t["errors"]

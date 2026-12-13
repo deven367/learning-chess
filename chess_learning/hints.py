@@ -254,41 +254,59 @@ RAYS = {
 RAYS[chess.QUEEN] = RAYS[chess.BISHOP] + RAYS[chess.ROOK]
 
 
-def line_tactic(board: chess.Board, sq: int) -> str | None:
-    """'Pin' or 'Skewer' made by the slider on `sq` (for its owner), by walking each ray to the first two pieces."""
+def ray_pairs(board: chess.Board, sq: int) -> list[tuple[int, int]]:
+    """(front, back) squares of the first two pieces on each ray of the slider on `sq`, for rays where both
+    belong to the enemy (the raw material of pins and skewers)."""
     pc = board.piece_at(sq)
     if pc is None or pc.piece_type not in RAYS:
-        return None
-    found = None
+        return []
+    out = []
     for df, dr in RAYS[pc.piece_type]:
         f, r = chess.square_file(sq), chess.square_rank(sq)
-        seen = []
+        seen: list[int] = []
         while len(seen) < 2:
             f, r = f + df, r + dr
             if not (0 <= f < 8 and 0 <= r < 8):
                 break
-            p = board.piece_at(chess.square(f, r))
-            if p is not None:
-                seen.append(p)
-        if len(seen) < 2 or any(p.color == pc.color for p in seen):
+            if board.piece_at(chess.square(f, r)) is not None:
+                seen.append(chess.square(f, r))
+        if len(seen) < 2 or any(board.color_at(s) == pc.color for s in seen):
             continue
-        front, back = seen
-        if front.piece_type == chess.KING and VAL[back.piece_type] >= 3:
+        out.append((seen[0], seen[1]))
+    return out
+
+
+def ray_kind(front: chess.Piece, back: chess.Piece) -> str | None:
+    """'Pin' / 'Skewer' / None for two enemy pieces standing one behind the other on a slider's ray."""
+    if front.piece_type == chess.KING:
+        return "Skewer" if VAL[back.piece_type] >= 3 else None
+    if back.piece_type == chess.KING and front.piece_type != chess.PAWN:
+        return "Pin"
+    if VAL[back.piece_type] >= 5 and VAL[back.piece_type] > VAL[front.piece_type] and front.piece_type != chess.PAWN:
+        return "Pin"
+    if VAL[front.piece_type] >= 5 and VAL[front.piece_type] > VAL[back.piece_type] >= 3:
+        return "Skewer"
+    return None
+
+
+def line_tactic(board: chess.Board, sq: int) -> str | None:
+    """'Pin' or 'Skewer' made by the slider on `sq` (for its owner), by walking each ray to the first two pieces."""
+    found = None
+    for front, back in ray_pairs(board, sq):
+        kind = ray_kind(board.piece_at(front), board.piece_at(back))
+        if kind == "Skewer" and board.piece_type_at(front) == chess.KING:
             return "Skewer"
-        if back.piece_type == chess.KING and front.piece_type != chess.PAWN:
-            found = found or "Pin"
-        elif VAL[back.piece_type] >= 5 and VAL[back.piece_type] > VAL[front.piece_type] and front.piece_type != chess.PAWN:
-            found = found or "Pin"
-        elif VAL[front.piece_type] >= 5 and VAL[front.piece_type] > VAL[back.piece_type] >= 3:
-            found = found or "Skewer"
+        found = found or kind
     return found
 
 
-def discovered_attack(before: chess.Board, mv: chess.Move) -> bool:
-    """Moving a piece uncovers an attack by another of the mover's sliders on the king or a worthwhile target."""
+def discovered_targets(before: chess.Board, mv: chess.Move) -> list[tuple[int, int]]:
+    """(slider, target) squares: moving a piece uncovers an attack by another of the mover's sliders on the king
+    or a worthwhile target (worth more than the slider, or an undefended minor/major piece)."""
     me = before.turn
     after = before.copy(stack=False)
     after.push(mv)
+    out = []
     for s in chess.SquareSet(after.pieces(chess.BISHOP, me) | after.pieces(chess.ROOK, me) | after.pieces(chess.QUEEN, me)):
         if s == mv.to_square:
             continue
@@ -299,8 +317,13 @@ def discovered_attack(before: chess.Board, mv: chess.Move) -> bool:
             if tp is None or tp.color == me:
                 continue
             if tp.piece_type == chess.KING or VAL[tp.piece_type] > sval or (VAL[tp.piece_type] >= 3 and not _defended(after, t, tp.color)):
-                return True
-    return False
+                out.append((s, t))
+    return out
+
+
+def discovered_attack(before: chess.Board, mv: chess.Move) -> bool:
+    """Moving a piece uncovers an attack by another of the mover's sliders on the king or a worthwhile target."""
+    return bool(discovered_targets(before, mv))
 
 
 def back_rank_mate(final: chess.Board) -> bool:
