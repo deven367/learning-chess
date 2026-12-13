@@ -7,13 +7,20 @@ import * as S from "../static/study.js";
 const T0 = Date.UTC(2026, 11, 1, 12);
 
 class MemStorage {
-  constructor(init = {}) { this.m = new Map(Object.entries(init)); }
+  constructor(init = {}) { this.m = new Map(Object.entries(init)); this.full = false; }
   getItem(k) { return this.m.has(k) ? this.m.get(k) : null; }
-  setItem(k, v) { this.m.set(k, String(v)); }
+  setItem(k, v) {
+    if (this.full) throw Object.assign(new Error("The quota has been exceeded."), { name: "QuotaExceededError" });
+    this.m.set(k, String(v));
+  }
+  removeItem(k) { this.m.delete(k); }
+  keys() { return [...this.m.keys()]; }
 }
+const stored = (storage) => JSON.parse(storage.getItem(KEYS.log));
 
-// the server's contract (chess_learning/web.py): union by eid, version = number of stored events, ?since=N delta
-function fakeServer({ absent = false } = {}) {
+// the server's contract (chess_learning/web.py): union by eid, version = number of stored events, ?since=N delta,
+// every event checked on its own (refused ones come back in `rejected`, the rest are stored)
+function fakeServer({ absent = false, known = null } = {}) {
   const srv = { store: "s1", events: [], eids: new Set(), down: false, posts: 0, gets: 0 };
   srv.fetch = async (url, opts = {}) => {
     if (srv.down) throw new TypeError("fetch failed");
@@ -24,10 +31,15 @@ function fakeServer({ absent = false } = {}) {
     if ((opts.method || "GET") === "GET") { srv.gets++; return json(200, view(since0)); }
     srv.posts++;
     const body = JSON.parse(opts.body);
-    for (const ev of body.events) if (!S.validEvent(ev)) return json(400, { error: "bad event" });
+    if (!Array.isArray(body.events)) return json(400, { error: "expected {\"events\": [...]}" });
     let added = 0;
-    for (const ev of body.events) if (!srv.eids.has(ev.eid)) { srv.eids.add(ev.eid); srv.events.push(ev); added++; }
-    return json(200, { ...view(body.since || 0), added });
+    const rejected = [];
+    body.events.forEach((ev, i) => {
+      const why = S.eventError(ev) || (known && !known.has(ev.id) ? `unknown position id '${ev.id}'` : null);
+      if (why) { rejected.push({ i, eid: ev.eid, error: why }); return; }
+      if (!srv.eids.has(ev.eid)) { srv.eids.add(ev.eid); srv.events.push(ev); added++; }
+    });
+    return json(200, { ...view(body.since || 0), added, rejected });
   };
   return srv;
 }
@@ -36,6 +48,8 @@ const timers = { setTimeout: () => 0, clearTimeout: () => {} }; // pushes are dr
 function device(srv, storage = new MemStorage(), now = () => T0) {
   return new Progress({ storage, fetch: srv.fetch, now, timers }).load();
 }
+const grade = (d, id, g = 3) => d.record({ id, kind: "grade", grade: g, attempts: 1, hints: 0, ok: g > 1 });
+const eids = (list) => list.map((e) => e.eid).sort();
 
 test("a position learnt on one device is mastered on the other after sync", async () => {
   const srv = fakeServer();
@@ -140,3 +154,206 @@ test("daily count and canonical ids flow through the client", () => {
   assert.ok(a.card("orig")); assert.equal(a.card("dup"), a.card("orig"));
   assert.equal(a.reviewedOn(T0), 1);
 });
+
+// ---------------------------------------------------------------- local storage robustness (review bugs 1, 2, 4, 6)
+
+test("two tabs, one stale: the stale tab's write keeps the other tab's synced events, and a reload holds them all", async () => {
+  const srv = fakeServer();
+  const storage = new MemStorage(); // one browser profile = one localStorage, shared by both tabs
+  const tab1 = device(srv, storage);
+  const tab2 = device(srv, storage); // opened at the same time; its in-memory log never sees tab 1's events
+  for (let k = 0; k < 5; k++) grade(tab1, `g${k}:1`);
+  await tab1.sync();
+  assert.equal(srv.events.length, 5);
+  assert.equal(stored(storage).version, 5);
+  grade(tab2, "g9:1"); // ...and it closes before its debounced push
+  assert.equal(stored(storage).events.length, 6, "the stale tab must not drop tab 1's events from storage");
+  assert.equal(tab2.events.length, 6); // it folded them in (and replayed)
+  const reloaded = device(srv, storage);
+  assert.equal(reloaded.events.length, 6);
+  assert.equal(reloaded.status.pending, 1);
+  await reloaded.sync();
+  assert.equal(reloaded.status.mode, "synced");
+  assert.equal(srv.events.length, 6);
+  assert.deepEqual(eids(reloaded.events), eids(srv.events), "the device holds every server event");
+  // the cursor stored with the log is never ahead of the events stored with it
+  assert.ok(stored(storage).version <= stored(storage).events.length);
+});
+
+test("an unsynced event in one tab survives another tab writing while offline", async () => {
+  const srv = fakeServer();
+  const storage = new MemStorage();
+  const tab1 = device(srv, storage), tab2 = device(srv, storage);
+  srv.down = true;
+  grade(tab1, "a:1");
+  grade(tab2, "b:1");
+  await tab2.sync(); // offline
+  assert.equal(tab2.status.mode, "offline");
+  assert.deepEqual(stored(storage).events.map((e) => e.id).sort(), ["a:1", "b:1"]);
+  srv.down = false;
+  const reloaded = device(srv, storage);
+  await reloaded.sync();
+  assert.deepEqual(srv.events.map((e) => e.id).sort(), ["a:1", "b:1"]);
+});
+
+test("the storage event merges another tab's writes into this tab", async () => {
+  const srv = fakeServer();
+  const storage = new MemStorage();
+  const tab1 = device(srv, storage), tab2 = device(srv, storage);
+  const seen = [];
+  tab1.onChange((why) => seen.push(why));
+  tab2.record({ id: "x:1", kind: "learnt" });
+  assert.ok(!tab1.card("x:1"));
+  tab1.refresh(); // app.js calls this from window's "storage" event
+  assert.ok(tab1.card("x:1").mastered);
+  assert.ok(seen.includes("remote"));
+  assert.equal(tab1.status.pending, 1);
+});
+
+test("a failed localStorage write is reported (not cleared by a sync), and a reload still gets every event", async () => {
+  const srv = fakeServer();
+  const storage = new MemStorage();
+  const a = device(srv, storage);
+  for (let k = 0; k < 5; k++) grade(a, `g${k}:1`);
+  await a.sync();
+  storage.full = true; // quota exceeded from here on
+  grade(a, "g5:1");
+  assert.match(a.status.storage, /QuotaExceeded/);
+  await a.sync();
+  assert.equal(a.status.mode, "synced");
+  assert.match(a.status.storage, /QuotaExceeded/, "a successful sync must not hide the storage error");
+  assert.equal(srv.events.length, 6);
+  // the stored copy is the older, consistent one: 5 events + cursor 5
+  assert.equal(stored(storage).events.length, 5);
+  assert.equal(stored(storage).version, 5);
+  storage.full = false;
+  const b = device(srv, storage);
+  await b.sync();
+  assert.deepEqual(eids(b.events), eids(srv.events));
+  // a later successful write clears the error
+  grade(a, "g6:1");
+  assert.equal(a.status.storage, null);
+  assert.equal(stored(storage).events.length, 7);
+});
+
+test("old format with a cursor ahead of its events (the bug's end state) is healed by one full pull", async () => {
+  const srv = fakeServer();
+  const a = device(srv);
+  for (let k = 0; k < 6; k++) grade(a, `g${k}:1`);
+  await a.sync();
+  const kept = a.events.slice(0, 1);
+  const storage = new MemStorage({
+    [KEYS.oldEvents]: JSON.stringify(kept), [KEYS.oldPending]: "[]", [KEYS.oldRejected]: JSON.stringify(a.events.slice(1, 3).map((e) => e.eid)),
+    [KEYS.oldSync]: JSON.stringify({ store: "s1", version: 6 }), [KEYS.dev]: JSON.stringify("olddev"), [KEYS.migrated]: "true",
+  });
+  const d = device(srv, storage);
+  assert.equal(d.dev, "olddev");
+  assert.equal(d.events.length, 1);
+  for (const k of [KEYS.oldEvents, KEYS.oldPending, KEYS.oldRejected, KEYS.oldSync]) assert.equal(storage.getItem(k), null, `${k} migrated`);
+  await d.sync();
+  assert.equal(d.status.mode, "synced");
+  assert.deepEqual(eids(d.events), eids(srv.events));
+});
+
+test("old format: events wrongly marked rejected (a whole batch refused for one bad event) are pushed again", async () => {
+  const srv = fakeServer();
+  const a = device(srv);
+  grade(a, "ok:1"); grade(a, "ok:2");
+  const storage = new MemStorage({
+    [KEYS.oldEvents]: JSON.stringify(a.events), [KEYS.oldPending]: "[]", [KEYS.oldRejected]: JSON.stringify(a.events.map((e) => e.eid)),
+    [KEYS.oldSync]: JSON.stringify({ store: "s1", version: 0 }), [KEYS.migrated]: "true",
+  });
+  const d = device(srv, storage);
+  await d.sync();
+  assert.equal(srv.events.length, 2);
+  assert.equal(d.status.rejected, 0);
+});
+
+test("one event the server refuses does not poison the others; the indicator counts it", async () => {
+  const srv = fakeServer({ known: new Set(["ok:1", "ok:2"]) });
+  const a = device(srv); // its own `known` accepts everything, so only the server can tell
+  grade(a, "ok:1");
+  a.record({ id: "gone:1", kind: "learnt" }); // a position no longer in the served bundle
+  grade(a, "ok:2");
+  await a.sync();
+  assert.equal(srv.posts, 1);
+  assert.deepEqual(srv.events.map((e) => e.id).sort(), ["ok:1", "ok:2"]);
+  assert.equal(a.status.mode, "synced");
+  assert.equal(a.status.pending, 0);
+  assert.equal(a.status.rejected, 1);
+  assert.deepEqual(Object.keys(a.status.reasons), ["unknown position id 'gone:1'"]);
+  assert.ok(a.card("gone:1").mastered, "a refused event still applies on this device");
+  await a.sync(); // never retried on a delta sync
+  assert.equal(srv.posts, 1);
+  const b = device(srv);
+  await b.sync();
+  assert.deepEqual(b.events.map((e) => e.id).sort(), ["ok:1", "ok:2"]);
+  // the refusal survives a reload
+  assert.equal(device(srv, new MemStorage({ [KEYS.log]: JSON.stringify(stored(a.storage)), [KEYS.migrated]: "true" })).status.rejected, 1);
+});
+
+test("a 400 for the whole request keeps the events pending (retried later), it does not mark them rejected", async () => {
+  const srv = fakeServer();
+  const a = device(srv);
+  await a.sync();
+  const real = srv.fetch;
+  srv.fetch = async (url, opts = {}) => (opts.method === "POST" ? { status: 400, ok: false, json: async () => ({ error: "body is not valid JSON" }) } : real(url, opts));
+  a.fetchFn = srv.fetch;
+  grade(a, "x:1");
+  await a.sync();
+  assert.equal(a.status.mode, "error");
+  assert.equal(a.status.pending, 1);
+  assert.equal(a.status.rejected, 0);
+  srv.fetch = real; a.fetchFn = real;
+  await a.sync();
+  assert.equal(srv.events.length, 1);
+  assert.equal(a.status.mode, "synced");
+});
+
+test("own timestamps are clamped to now; far-future events are not pushed", async () => {
+  const srv = fakeServer();
+  const a = device(srv);
+  const ev = a.record({ id: "x:1", kind: "grade", grade: 3, attempts: 1, hints: 0, ok: true, ts: T0 + 365 * S.DAY });
+  assert.equal(ev.ts, T0);
+  const pre = a.record(S.makeEvent({ id: "y:1", kind: "learnt", ts: T0 + 10 * S.DAY, dev: a.dev, eid: "fixedeid1" }));
+  assert.equal(pre.ts, T0);
+  assert.equal(a.card("x:1").due, T0 + S.DAY);
+});
+
+for (const [name, init] of [
+  ["old cl.events = {}", { [KEYS.oldEvents]: "{}" }],
+  ["old cl.pending = 7", { [KEYS.oldPending]: "7" }],
+  ["old cl.sync = null", { [KEYS.oldSync]: "null" }],
+  ["old cl.events unparseable", { [KEYS.oldEvents]: "[{" }],
+  ["cl.log = 7", { [KEYS.log]: "7" }],
+  ["cl.log = []", { [KEYS.log]: "[]" }],
+  ["cl.log unparseable", { [KEYS.log]: "{\"v\":2,\"events\":[" }],
+  ["cl.log.events = {}", { [KEYS.log]: JSON.stringify({ v: 2, store: "s1", version: 3, events: {}, pending: [] }) }],
+  ["cl.log.pending = 7", { [KEYS.log]: JSON.stringify({ v: 2, store: "s1", version: 3, events: [], pending: 7 }) }],
+  ["cl.log cursor = null", { [KEYS.log]: JSON.stringify({ v: 2, store: 5, version: null, events: [], pending: [] }) }],
+  ["cl.log.rejected = 'x'", { [KEYS.log]: JSON.stringify({ v: 2, store: "s1", version: 3, events: [], pending: [], rejected: "x" }) }],
+  ["cl.log with a malformed event", { [KEYS.log]: JSON.stringify({ v: 2, store: "s1", version: 3, events: [{ eid: "e1", ts: "soon" }], pending: [] }) }],
+  ["cl.dev = 5", { [KEYS.dev]: "5" }],
+]) {
+  test(`wrong-shaped localStorage (${name}): quarantined, reset, then a full pull`, async () => {
+    const srv = fakeServer();
+    const seed = device(srv);
+    for (let k = 0; k < 3; k++) grade(seed, `g${k}:1`);
+    await seed.sync();
+    const storage = new MemStorage({ [KEYS.migrated]: "true", ...init });
+    let d;
+    assert.doesNotThrow(() => { d = device(srv, storage); });
+    const key = Object.keys(init)[0];
+    assert.ok(d.corrupt.includes(key), `${key} reported corrupt`);
+    assert.ok(storage.keys().some((k) => k.startsWith(`cl.corrupt.${key.replace(/^cl\./, "")}.`)), "a copy is kept aside");
+    assert.equal(storage.getItem(key) === init[key], false, "the bad value is gone");
+    assert.equal(typeof d.dev, "string");
+    await d.sync();
+    assert.equal(d.status.mode, "synced", d.status.error || "");
+    assert.deepEqual(eids(d.events), eids(srv.events));
+    grade(d, "new:1");
+    await d.sync();
+    assert.equal(srv.events.length, 4);
+    assert.ok(Array.isArray(stored(storage).events));
+  });
+}

@@ -308,4 +308,50 @@ test("validEvent mirrors the server schema", () => {
   assert.ok(!S.validEvent({ ...good, ts: 12 }));
   assert.ok(!S.validEvent({ ...good, eid: "has space" }));
   assert.ok(!S.validEvent({ ...good, ok: 1 }));
+  // strict: unknown keys, `state` only on import events and only with known numeric fields, a sane time window
+  assert.equal(S.eventError({ ...good, extra: 1 }), "unknown fields extra");
+  assert.equal(S.eventError({ ...good, state: { ease: 2.5 } }), "bad state");
+  const imp = S.makeEvent({ id: "g0:0", kind: "import", ts: T0, dev: "devA", eid: "legacy:devA:g0:0", state: { ease: 2.5, due: T0 } });
+  assert.equal(S.eventError(imp), null);
+  assert.equal(S.eventError({ ...imp, state: { bogus: 1 } }), "bad state");
+  assert.equal(S.eventError({ ...imp, state: [2.5] }), "bad state");
+  assert.equal(S.eventError({ ...imp, state: null }), "bad state");
+  assert.equal(S.eventError({ ...imp, state: { ease: "2.5" } }), "bad state value");
+  assert.equal(S.eventError({ ...imp, state: { ease: Infinity } }), "bad state value");
+  assert.equal(S.eventError({ ...good, ts: Date.UTC(2019, 11, 31) }), "bad ts");
+  assert.equal(S.eventError({ ...good, ts: T0 + 2 * D }, { now: T0 }), "ts in the future");
+  assert.equal(S.eventError({ ...good, ts: T0 + H }, { now: T0 }), null); // a little clock skew is fine
+  assert.equal(S.eventError({ ...good, ts: 4e12 }, { now: Infinity }), null); // shape-only check
+  assert.ok([good, imp].every(S.validEvent)); // safe as an array callback (the index is not taken as `now`)
+});
+
+test("Again re-queue: a miss in any slot comes back at most once, with >= 5 other cards between, or not at all", () => {
+  for (let slot = 1; slot <= S.SESSION_SIZE; slot++) {
+    const P = positions(6, 3);
+    const cards = new Map();
+    const sess = S.buildSession({ positions: P, cards, now: T0 });
+    assert.equal(sess.queue.length, 10);
+    const missed = sess.queue[slot - 1];
+    const shown = play(sess, cards, (id) => (id === missed ? { grade: 1, ok: false, attempts: 2, hints: 0 } : { grade: 3, ok: true, attempts: 1, hints: 0 }));
+    const at = shown.flatMap((x, i) => (x === missed ? [i] : []));
+    const left = S.SESSION_SIZE - slot; // cards after the miss
+    if (left >= S.AGAIN_REQUEUE_GAP) {
+      assert.equal(at.length, 2, `slot ${slot}: re-shown once (${at})`);
+      assert.ok(at[1] - at[0] - 1 >= S.AGAIN_REQUEUE_GAP, `slot ${slot}: gap ${at[1] - at[0] - 1}`);
+    } else {
+      assert.deepEqual(at, [slot - 1], `slot ${slot}: too close to the end, not re-queued`);
+      assert.deepEqual(sess.requeued, []);
+    }
+    assert.equal(S.sessionSummary(sess).misses, 1); // either way "Retry misses" offers it
+  }
+  // two misses: each re-queued card keeps its gap even when another one is inserted ahead of it
+  const P = positions(6, 3);
+  const sess = S.buildSession({ positions: P, cards: new Map(), now: T0 });
+  const miss = new Set([sess.queue[0], sess.queue[1]]);
+  const shown = play(sess, new Map(), (id, n) => (miss.has(id) && n === 1 ? { grade: 1, ok: false, attempts: 2, hints: 0 } : { grade: 3, ok: true, attempts: 1, hints: 0 }));
+  for (const id of miss) {
+    const at = shown.flatMap((x, i) => (x === id ? [i] : []));
+    assert.equal(at.length, 2);
+    assert.ok(at[1] - at[0] - 1 >= S.AGAIN_REQUEUE_GAP, `${id} at ${at}`);
+  }
 });

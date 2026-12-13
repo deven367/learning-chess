@@ -3,7 +3,7 @@
    Study rules (scheduling, mastery, sessions) live in study.js; the synced progress log in progress.js. */
 
 import * as S from "./study.js";
-import { Progress } from "./progress.js";
+import { Progress, KEYS } from "./progress.js";
 
 // ------------------------------------------------------------------ utilities
 
@@ -55,7 +55,7 @@ const MASTERY_HELP = `A position is mastered (retired: never scheduled again) wh
   `${S.MASTERY_CLEAN_STREAK} clean solves in a row (right on the first try, no hints, graded Good) at least ` +
   `${S.MASTERY_MIN_GAP_MS / S.HOUR} h apart. Any miss resets the streak. Un-retire it from Positions.`;
 const GRADE_HELP = {
-  1: `Again: you missed it. It comes back once later in this session (at least ${S.AGAIN_REQUEUE_GAP} cards later) and is due again in ${S.fmtWait(S.AGAIN_WAIT_MS)}.`,
+  1: `Again: you missed it. It is due again in ${S.fmtWait(S.AGAIN_WAIT_MS)}, and if at least ${S.AGAIN_REQUEUE_GAP} cards are left in this session it comes back once, ${S.AGAIN_REQUEUE_GAP} cards later (otherwise Retry misses offers it at the end).`,
   2: "Hard: solved, but with hints or a second try.",
   3: "Good: solved. A clean solve (first try, no hints) counts toward mastery.",
   4: "Easy · learnt: you know this one. Retire it now; it is never scheduled again (un-retire from Positions).",
@@ -435,7 +435,8 @@ async function mountStudy(slot, summary, opts = {}) {
     }
   }
   function hintStrip() {
-    const skip = train ? `<button class="ghost skip" data-a="skip" title="Next card without grading; it won't come back this session">Skip <kbd>S</kbd></button>` : "";
+    // no Skip once a try was wrong: the card is a miss now, so the way on is Show answer (S does that too)
+    const skip = train && !st.wrong ? `<button class="ghost skip" data-a="skip" title="Next card without grading; it won't come back this session">Skip <kbd>S</kbd></button>` : "";
     if (!levels.length) {
       return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or show the answer.</p>
         <div class="boardbar"><button data-a="hint" ${st.hint ? "disabled" : ""}>Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div>`;
@@ -492,6 +493,7 @@ async function mountStudy(slot, summary, opts = {}) {
   }
   function skip() {
     if (!train || st.revealed || st.committed || !opts.onSkip) return;
+    if (st.wrong) { reveal(); return; } // a wrong try cannot be skipped away: show the answer (and grade it)
     st.committed = true;
     if (opts.onSkip() === false) st.committed = false;
   }
@@ -635,6 +637,8 @@ function viewDashboard(root) {
 // ------------------------------------------------------------------ trainer: sessions of 10
 
 const SESSION_KEY = "cl.session";
+const isSession = (x) => !!x && x.v === 1 && typeof x.sig === "string" && Array.isArray(x.queue) && x.queue.every((id) => typeof id === "string") &&
+  Number.isInteger(x.i) && x.i >= 0 && !!x.results && typeof x.results === "object" && ["requeued", "skipped", "elsewhere"].every((k) => Array.isArray(x[k]));
 
 async function viewTrain(root, q) {
   const all = DATA.uniq; // duplicate boards are one card
@@ -648,11 +652,24 @@ async function viewTrain(root, q) {
   const sig = () => JSON.stringify([...FILTERS.map(([k]) => f[k] || ""), incl()]);
   const list = () => applyFilters(all, f);
   const build = (exclude = [], first = null) => S.buildSession({ positions: list(), cards: PROG.cards, now: Date.now(), includeMastered: incl(), exclude, sig: sig(), first });
-  const save = () => store.set(SESSION_KEY, sess);
-  let ctl = null;
+  let ctl = null, savedRaw = null;
+  const save = () => {
+    const raw = JSON.stringify(sess);
+    try { localStorage.setItem(SESSION_KEY, raw); savedRaw = raw; } catch (err) { console.warn("localStorage:", err); }
+  };
+  // Another trainer tab shares cl.session. If it wrote since our last save, its copy is newer: adopt it before acting,
+  // so a card graded or skipped there is not graded again here.
+  const fresh = () => {
+    let raw;
+    try { raw = localStorage.getItem(SESSION_KEY); } catch { return; }
+    if (raw == null || raw === savedRaw) return;
+    let disk;
+    try { disk = JSON.parse(raw); } catch { return; }
+    if (isSession(disk) && disk.sig === sess.sig) { sess = disk; savedRaw = raw; }
+  };
 
   let sess = store.get(SESSION_KEY, null);
-  if (!sess || sess.v !== 1 || sess.sig !== sig() || (sess.done && Date.now() - (sess.finishedAt || 0) > S.SUMMARY_TTL_MS)) sess = build();
+  if (!isSession(sess) || sess.sig !== sig() || (sess.done && Date.now() - (sess.finishedAt || 0) > S.SUMMARY_TTL_MS)) sess = build();
   if (deep) { // show the linked card now, once, as this session's next card
     sess.queue = sess.queue.filter((x, j) => j < sess.i || x !== deep);
     sess.queue.splice(sess.i, 0, deep);
@@ -688,23 +705,47 @@ async function viewTrain(root, q) {
     if (!id) { summary(); return; }
     const pos = DATA.byId.get(id);
     if (!pos) { sess.i++; save(); return show(); } // a card from an older bundle
-    const mounted = await mountStudy($(".slot", root), pos, {
-      mode: "train", live: () => isLive(t), reveal: revealFirst,
-      onGrade: (r) => {
-        const out = S.commitGrade(sess, id, r, { now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
-        if (!out) return false;
-        if (sess.pinned === id) sess.pinned = null;
-        PROG.record(out.event); save(); show();
-        return { wait: out.card.due - out.event.ts, mastered: out.mastered };
-      },
-      onSkip: () => {
-        if (!S.commitSkip(sess, id)) return false;
-        if (sess.pinned === id) sess.pinned = null;
-        save(); show();
-      },
-    });
+    let mounted;
+    try {
+      mounted = await mountStudy($(".slot", root), pos, {
+        mode: "train", live: () => isLive(t), reveal: revealFirst,
+        onGrade: (r) => {
+          fresh();
+          const out = S.commitGrade(sess, id, r, { now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
+          if (!out) { show(); return; } // graded or skipped already (another tab): record nothing, show the current card
+          if (sess.pinned === id) sess.pinned = null;
+          PROG.record(out.event); save(); show();
+          return { wait: out.card.due - out.event.ts, mastered: out.mastered };
+        },
+        onSkip: () => {
+          fresh();
+          if (!S.commitSkip(sess, id)) { show(); return; }
+          if (sess.pinned === id) sess.pinned = null;
+          save(); show();
+        },
+      });
+    } catch (err) { // e.g. its game file failed to load: say so, with a way on, instead of a stuck screen
+      console.error(err);
+      if (isLive(t)) loadFailed(id, err);
+      return;
+    }
     revealFirst = false;
     if (isLive(t) && mounted) { current = ctl = mounted; window.scrollTo(0, 0); }
+  }
+
+  function loadFailed(id, err) {
+    $(".slot", root).innerHTML = `<div class="card"><h2>Couldn't load this position</h2>
+      <p class="muted small">${esc(id)}: ${esc(err && err.message ? err.message : err)}</p>
+      <div class="boardbar"><button class="primary" data-a="load-retry">Retry <kbd>R</kbd></button><button data-a="load-next">Next card <kbd>N</kbd></button></div></div>`;
+    current = { key(e) {
+      if (e.key === "r" || e.key === "R" || e.key === "Enter") { e.preventDefault(); show(); }
+      else if (e.key === "n" || e.key === "N") passFailed(id);
+    } };
+  }
+  function passFailed(id) { // move on without grading (counted as skipped)
+    fresh();
+    if (S.commitSkip(sess, id) && sess.pinned === id) sess.pinned = null;
+    save(); show();
   }
 
   function summary() {
@@ -749,6 +790,8 @@ async function viewTrain(root, q) {
     if (b.matches("[data-clear]")) { for (const k of FILTERS.map(([k]) => k)) f[k] = ""; saveFilters("train", f); restart(); }
     else if (b.dataset.a === "next10") nextSession();
     else if (b.dataset.a === "retry") retry();
+    else if (b.dataset.a === "load-retry") show();
+    else if (b.dataset.a === "load-next") passFailed(sess.queue[sess.i]);
   });
   onProgress = (why) => {
     drawHeader();
@@ -966,7 +1009,7 @@ function drawSync() {
   const el = $("#sync"); if (!el) return;
   const s = PROG.status, n = s.pending;
   const last = s.lastSync ? new Date(s.lastSync).toLocaleTimeString() : "never";
-  const [txt, cls, title] = {
+  let [txt, cls, title] = {
     init: ["sync…", "", "Connecting to the progress server"],
     syncing: ["syncing…", "", "Syncing study progress"],
     synced: ["synced ✓", "ok", `Progress is shared with your other devices through this server. Last sync ${last}. ${PROG.events.length} events · this browser: ${PROG.dev}`],
@@ -974,6 +1017,18 @@ function drawSync() {
     offline: [`sync: offline${n ? ` · ${n} pending` : ""}`, "warn", `Can't reach the server (${s.error || "network"}); progress is kept here and pushed when it is back. Last sync ${last}.`],
     error: ["sync error", "bad", `${s.error || "error"} · last sync ${last}`],
   }[s.mode] || ["sync", "", ""];
+  if (s.rejected) { // refused by the server (or known to be refused): kept and applied here, never pushed again
+    const why = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]);
+    txt += ` · ${s.rejected} not synced`;
+    if (cls === "ok") cls = "warn";
+    title += `\n\n${s.rejected} event${s.rejected === 1 ? " stays" : "s stay"} in this browser only (they still count here):\n` +
+      why.slice(0, 6).map(([w, k]) => `• ${w}${k > 1 ? ` (${k})` : ""}`).join("\n") + (why.length > 6 ? `\n• … ${why.length - 6} more reasons` : "");
+  }
+  if (s.storage) { // never hidden by a successful sync: the copy in this browser is behind
+    txt = "sync: local storage error"; cls = "bad";
+    title = `This browser could not save study progress (${s.storage}). It is kept in memory${s.mode === "local" ? "" : " and still pushed to the server"}, ` +
+      `but the saved copy here is behind: free some browser storage, then reload.\n\n${title}`;
+  }
   el.textContent = txt; el.className = `sync ${cls}`; el.title = title;
 }
 
@@ -999,6 +1054,7 @@ async function boot() {
   }
   PROG.load();
   PROG.onChange((why) => { drawSync(); if (why !== "status" && onProgress) onProgress(why); });
+  addEventListener("storage", (e) => { if (e.key === KEYS.log || e.key === null) PROG.refresh(); }); // another tab wrote
   drawSync();
   // wait briefly for the first sync so cards retired on another device are not shown first
   await Promise.race([PROG.sync(), new Promise((r) => setTimeout(r, 1500))]);

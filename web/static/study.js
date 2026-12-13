@@ -283,11 +283,13 @@ export function sessionCurrent(sess, cards, { includeMastered = false, now = Dat
   return null;
 }
 
+/** Put a missed card back AGAIN_REQUEUE_GAP cards later. With fewer cards left than that it is not re-queued at all
+    (it would come back too soon); it is due again in AGAIN_WAIT_MS anyway, and "Retry misses" offers it at the end. */
 function requeue(sess, id) {
   if (sess.requeued.includes(id)) return;
   const left = sess.queue.length - sess.i; // cards still to come (sess.i already points past this one)
-  if (left <= 0) return; // nothing in between: it would repeat immediately; "Retry misses" covers it instead
-  sess.queue.splice(left >= AGAIN_REQUEUE_GAP ? sess.i + AGAIN_REQUEUE_GAP : sess.queue.length, 0, id);
+  if (left < AGAIN_REQUEUE_GAP) return;
+  sess.queue.splice(sess.i + AGAIN_REQUEUE_GAP, 0, id);
   sess.requeued.push(id);
 }
 
@@ -362,17 +364,36 @@ export function migrateLegacy(srs, dev) {
 // ------------------------------------------------------------------ server-side schema (mirrored in chess_learning/web.py)
 
 const EID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
-/** The same checks the server makes; the client uses it to avoid pushing events the server would reject. */
-export function validEvent(ev) {
-  if (!ev || typeof ev !== "object") return false;
-  if (typeof ev.eid !== "string" || !EID_RE.test(ev.eid)) return false;
-  if (typeof ev.id !== "string" || !ev.id || ev.id.length > 128) return false;
-  if (!EVENT_KINDS.includes(ev.kind)) return false;
-  if (ev.kind === "grade" ? !(Number.isInteger(ev.grade) && ev.grade >= 1 && ev.grade <= 4) : ev.grade != null) return false;
-  if (!Number.isInteger(ev.attempts) || ev.attempts < 0 || ev.attempts > 20) return false;
-  if (!Number.isInteger(ev.hints) || ev.hints < 0 || ev.hints > 20) return false;
-  if (typeof ev.ok !== "boolean") return false;
-  if (!Number.isInteger(ev.ts) || ev.ts < 946684800000 || ev.ts > 4102444800000) return false;
-  if (typeof ev.dev !== "string" || !EID_RE.test(ev.dev)) return false;
-  return true;
+export const EVENT_KEYS = ["eid", "id", "kind", "grade", "attempts", "hints", "ok", "ts", "dev", "state"];
+export const STATE_KEYS = ["ease", "ivl", "reps", "lapses", "due"];
+/** Oldest accepted event time (the app did not exist before), and how far past "now" a timestamp may be. */
+export const TS_MIN = Date.UTC(2020, 0, 1);
+export const TS_MAX_AHEAD_MS = DAY;
+
+/**
+ * Why `ev` is not a well-formed event, or null if it is: the same checks the server makes (check_event in
+ * chess_learning/web.py), so the client can avoid pushing events the server would refuse. `now` bounds the timestamp
+ * (`{ now: Infinity }` checks the shape only, e.g. for events already stored). An options object, so that
+ * `list.filter(validEvent)` cannot pass an array index as the time.
+ */
+export function eventError(ev, { now = Date.now() } = {}) {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return "event is not an object";
+  const extra = Object.keys(ev).filter((k) => !EVENT_KEYS.includes(k));
+  if (extra.length) return `unknown fields ${extra.slice(0, 5).join(", ").slice(0, 120)}`;
+  if (typeof ev.eid !== "string" || !EID_RE.test(ev.eid)) return "bad eid";
+  if (typeof ev.id !== "string" || !ev.id || ev.id.length > 128) return "bad id";
+  if (!EVENT_KINDS.includes(ev.kind)) return "bad kind";
+  if (ev.kind === "grade" ? !(Number.isInteger(ev.grade) && ev.grade >= 1 && ev.grade <= 4) : ev.grade != null) return "bad grade";
+  for (const k of ["attempts", "hints"]) if (!Number.isInteger(ev[k]) || ev[k] < 0 || ev[k] > 20) return `bad ${k}`;
+  if (typeof ev.ok !== "boolean") return "bad ok";
+  if (!Number.isInteger(ev.ts) || ev.ts < TS_MIN) return "bad ts";
+  if (ev.ts > now + TS_MAX_AHEAD_MS) return "ts in the future";
+  if (typeof ev.dev !== "string" || !EID_RE.test(ev.dev)) return "bad dev";
+  if ("state" in ev) {
+    const st = ev.state;
+    if (ev.kind !== "import" || !st || typeof st !== "object" || Array.isArray(st) || Object.keys(st).some((k) => !STATE_KEYS.includes(k))) return "bad state";
+    if (!Object.values(st).every((v) => typeof v === "number" && Number.isFinite(v))) return "bad state value";
+  }
+  return null;
 }
+export const validEvent = (ev, opts) => eventError(ev, opts) === null;

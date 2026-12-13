@@ -2,6 +2,7 @@
 // Drives headless Chromium over the DevTools protocol with Node's built-in WebSocket; no dependencies.
 //   uv run chess-learning web serve --no-build --port 8791 --strict-port --progress web/tests/tmp_progress.json &
 //   node web/tests/smoke_shots.mjs http://127.0.0.1:8791/ web/tests/shots
+// Exits non-zero if a checked behaviour is wrong (see check()).
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,6 +14,9 @@ const CHROME = process.env.CHROMIUM || "/usr/bin/chromium";
 mkdirSync(OUT, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = (...a) => console.log(...a);
+const failures = [];
+const check = (ok, what) => { log(`  ${ok ? "PASS" : "FAIL"} ${what}`); if (!ok) failures.push(what); };
+const EVENTS = `JSON.parse(localStorage.getItem("cl.log")).events.length`;
 const browsers = new Set(); // closed on any exit, so a failed run leaves no headless Chromium behind
 process.on("exit", () => { for (const b of browsers) b.close(); });
 
@@ -110,6 +114,7 @@ async function main() {
 
   await play(A, c1.played); // the game move: "Not quite — try again … what you played in the game"
   log("  wrong try:", await text(A, ".panel .banner"));
+  check(!(await A.eval(`return !!document.querySelector("[data-a=skip]");`)), "no Skip button after a wrong first try");
   shots.push(await A.shot("02-not-quite-try-again.png"));
   await play(A, c1.best);
   log("  after correct 2nd try:", await text(A, ".card.answer .banner"), "| next:", await text(A, "[data-a=go]"), "|", await text(A, ".next-row .small"));
@@ -117,7 +122,8 @@ async function main() {
   await A.key("Enter"); await A.key("Enter"); // a double Enter must not grade the next card
   await A.until(`document.querySelector(".panel .prompt")`);
   const after = await current(A);
-  log("  after Enter x2: card index", after.i, "(expected 1), events:", await A.eval(`return JSON.parse(localStorage.getItem("cl.events")).length;`));
+  log("  after Enter x2: card index", after.i, "(expected 1), events:", await A.eval(`return ${EVENTS};`));
+  check(after.i === 1 && (await A.eval(`return ${EVENTS};`)) === 1, "double Enter grades once");
 
   // card 2: reveal and mark learnt -> mastered; card 3: skip; card 4: miss (Again, re-queued); rest: solve cleanly
   const learnt = after.id;
@@ -125,6 +131,18 @@ async function main() {
   await A.until(`document.querySelector(".panel .prompt")`);
   const skipped = (await current(A)).id; await A.key("s");
   await A.until(`document.querySelector(".panel .prompt")`);
+  // a second trainer tab (same profile, shared cl.session) grades the card on screen first: this tab must not grade it
+  // again. Simulated by writing what that tab would write: the session moved one card on.
+  {
+    const cur = await current(A), n0 = await A.eval(`return ${EVENTS};`);
+    await A.eval(`const s = JSON.parse(localStorage.getItem("cl.session")); s.results[s.queue[s.i]] = { first: "clean", last: "clean", grade: 3, mastered: false };
+      s.i++; localStorage.setItem("cl.session", JSON.stringify(s)); return true;`);
+    await A.key(" "); await A.key("3");
+    await A.until(`document.querySelector(".panel .prompt")`);
+    const now = await current(A);
+    check(now.i === cur.i + 1 && now.id !== cur.id && (await A.eval(`return ${EVENTS};`)) === n0,
+      `card graded in another tab is not graded again here (i ${cur.i} -> ${now.i}, events ${n0} -> ${await A.eval(`return ${EVENTS};`)})`);
+  }
   const missed = (await current(A)).id; await A.key(" "); await A.key("Enter");
   for (let k = 0; k < 20; k++) {
     if (await A.eval(`return !!document.querySelector(".summary, .slot h2");`)) break;
@@ -200,9 +218,23 @@ async function main() {
   log("  'S' with help open changed the card:", (await current(B)).i !== before);
   await B.eval(`document.querySelector("dialog[open]").close(); return true;`);
   await B.key("s");
-  log("  'S' after closing skipped:", (await current(B)).i === before + 1, "| events unchanged by skip:", await B.eval(`return JSON.parse(localStorage.getItem("cl.events")).length;`));
+  log("  'S' after closing skipped:", (await current(B)).i === before + 1, "| events unchanged by skip:", await B.eval(`return ${EVENTS};`));
+  check((await current(B)).i === before + 1, "S skips once the help dialog is closed");
+  check((await text(B, "#sync")).startsWith("synced"), `B indicator: ${await text(B, "#sync")}`);
+
+  log("another tab's write, with an event the server would refuse (device B):");
+  await B.eval(`const L = JSON.parse(localStorage.getItem("cl.log")), dev = JSON.parse(localStorage.getItem("cl.dev"));
+    L.events.push({ eid: "smoke-gone-1", id: "no-such-game:1", kind: "learnt", grade: null, attempts: 0, hints: 0, ok: false, ts: Date.now(), dev });
+    L.pending.push("smoke-gone-1"); localStorage.setItem("cl.log", JSON.stringify(L));
+    window.dispatchEvent(new StorageEvent("storage", { key: "cl.log" })); window.dispatchEvent(new Event("focus")); return true;`);
+  await B.until(`document.querySelector("#sync").textContent.includes("not synced")`);
+  const tip = await B.eval(`return document.querySelector("#sync").title;`);
+  check((await text(B, "#sync")) === "synced ✓ · 1 not synced" && tip.includes("unknown position id no-such-game:1"),
+    `indicator counts the refused event: "${await text(B, "#sync")}" / tooltip lists the reason`);
+  shots.push(await B.shot("12-B-not-synced-indicator.png"));
   A.close(); B.close();
   await sleep(700);
+  if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
   log("ok");
 }
 main().catch((e) => { console.error(e); process.exitCode = 1; }).finally(() => { for (const b of browsers) b.close(); });
