@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly chess insights refresh
+
+[Timer]
+OnCalendar=Mon *-*-* 06:00
+Persistent=true
+RandomizedDelaySec=15m
+Unit=learning-chess-refresh.service
+
+[Install]
+WantedBy=timers.target

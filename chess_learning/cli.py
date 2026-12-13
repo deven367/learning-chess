@@ -1,4 +1,4 @@
-"""`chess-learning review | extract | patterns | hints | report | all | web`."""
+"""`chess-learning review | extract | patterns | hints | report | all | refresh | web`."""
 
 from __future__ import annotations
 
@@ -133,6 +133,15 @@ def cmd_all(args):
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
 
 
+def cmd_refresh(args):
+    """Fetch new games, review only those, refresh patterns + report, publish for the web server / dashboard."""
+    from .refresh import run_refresh
+
+    rc = run_refresh(args)
+    if rc:
+        sys.exit(rc)
+
+
 def cmd_web(args):
     """Build the static study app bundle; `serve` also starts a local web server."""
     from .web import PROGRESS_DEFAULT, build_bundle, serve
@@ -202,6 +211,21 @@ def main(argv=None):
                               ("all", cmd_all, [common, rv, ex, rp, ha, llm, pt])):
         sp = sub.add_parser(name, parents=parents, help=fn.__doc__)
         sp.set_defaults(func=fn)
+    rf = sub.add_parser("refresh", help=cmd_refresh.__doc__)
+    rf.set_defaults(func=cmd_refresh)
+    rf.add_argument("--user", default="martin9987", help="chess.com username (default martin9987)")
+    rf.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
+    rf.add_argument("--work", default="work", help="review cache / patterns dir (also holds work/.refresh.lock)")
+    rf.add_argument("--out", default="reports/out", help="report output dir")
+    rf.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | daily (default rapid)")
+    rf.add_argument("--workers", type=int, help="parallel single-threaded Stockfish processes (default: half the CPUs)")
+    rf.add_argument("--depth", type=int, default=13, help="search depth per position (default 13)")
+    rf.add_argument("--engine", help="Stockfish path (default bin/stockfish, $STOCKFISH, PATH)")
+    rf.add_argument("--no-fetch", action="store_true", help="skip the chess.com download; use the games on disk")
+    rf.add_argument("--publish", default="web/dist", help="dir the web server serves; outputs are copied there "
+                                                          "(skipped with a warning if it does not exist)")
+    rf.add_argument("--nice", type=int, default=10, help="CPU niceness for the run and its engines (default 10)")
+    rf.add_argument("--quiet", action="store_true", help="only the final summary (for systemd)")
     web_common = argparse.ArgumentParser(add_help=False)
     for a in ("--user", "--data", "--work", "--time-class", "--last", "--since"):
         act = next(x for x in common._actions if a in x.option_strings)
