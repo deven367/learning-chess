@@ -210,10 +210,10 @@ def test_cli_all_runs_hints_after_extract(monkeypatch):
     import chess_learning.cli as cli
 
     calls = []
-    for name in ("review", "extract", "hints", "report"):
+    for name in ("review", "extract", "patterns", "hints", "report"):
         monkeypatch.setattr(cli, f"cmd_{name}", lambda a, n=name: calls.append(n))
     cli.main(["all", "--data", "x"])
-    assert calls == ["review", "extract", "hints", "report"]
+    assert calls == ["review", "extract", "patterns", "hints", "report"]
 
 
 def test_cli_hints_requires_extract(tmp_path):

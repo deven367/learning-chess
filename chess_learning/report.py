@@ -322,8 +322,56 @@ def _clock(s) -> str:
     return "–" if s is None else f"{int(s) // 60}:{int(s) % 60:02d}"
 
 
+def _trend_cell(t: dict) -> str:
+    if t["recent_per100"] is None or t["prior_per100"] is None:
+        return "·"
+    return f"{t['arrow']} {t['recent_per100']:.1f} vs {t['prior_per100']:.1f}"
+
+
+def patterns_section(pj: dict, n: int = 12, n_examples: int = 3) -> list[str]:
+    """'Recurring patterns' from work/patterns.json (chess-learning patterns)."""
+    from .patterns import example_line
+
+    t, prm = pj["totals"], pj["params"]
+    top = {s["key"] for s in pj["summary"]["top_repeated"]}
+    md = ["## Recurring patterns", "",
+          f"Across {t['games']} reviewed games, {t['errors']} of your moves were a {prm['min_class']} or worse. "
+          f"**{t['tactical_pct']:.0f}%** of them match a tactical pattern; {t['unclassified_pct']:.0f}% are unclassified "
+          "(no rule fired: positional, or too deep for the cached line). *Missed* = the motif was in Stockfish's best line; "
+          "*allowed* = the opponent's refutation of your move used it. Cost = points lost per 100 games when it was the "
+          "game's decisive error (as in the Top 5), plus win chance lost per 100 games; labels overlap. "
+          f"Trend = per 100 games, last {pj['window_days']} days before {pj['as_of']} ({t['recent_games']} games) vs the "
+          f"{t['prior_games']} games before (↑ more often = worse, ↓ better, → no significant change). ★ = repeated: ≥{prm['min_occ']} times in ≥{prm['min_games']} games and "
+          f"still seen in the last {pj['window_days']} days. One-page version: `patterns.md`.", "",
+          table(["#", "pattern", "missed", "allowed", "games", "pts/100 games", "win chance/100", "trend (90 d)",
+                 "practice on chess.com"],
+                [[p["rank"], f"{p['name']}{' ★' if p['repeated'] else ''}", p["missed"]["occurrences"],
+                  p["allowed"]["occurrences"], p["games"], f"{p['points_per_100']:.1f}", f"{p['chance_per_100']:.1f}",
+                  _trend_cell(p["trend"]),
+                  " / ".join(p["practice"]["chesscom_themes"]) or "rated puzzles"] for p in pj["patterns"][:n]]), ""]
+    if pj["summary"]["top_repeated"]:
+        md += ["**Practise first:**", ""]
+        md += [f"{i}. {s['advice']}" for i, s in enumerate(pj["summary"]["top_repeated"], 1)]
+        md.append("")
+    ctx = [c for c in pj["context"] if c["key"] != "unclassified"]
+    if ctx:
+        md += ["Context of the same errors:", "",
+               table(["context", "errors", "share", "per 100 games", "trend (90 d)"],
+                     [[c["name"], c["occurrences"], f"{100 * c['share_of_errors']:.0f}%",
+                       f"{100 * c['occurrences'] / max(t['games'], 1):.1f}",
+                       _trend_cell(c["trend"])] for c in ctx]), ""]
+    for p in pj["patterns"][:n]:
+        if p["key"] not in top or not p["examples"]:
+            continue
+        md += [f"### {p['name']} — examples", ""]
+        md += [f"- {example_line(e)}" for e in p["examples"][:n_examples]]
+        md.append("")
+    return md
+
+
 def build_markdown(user: str, time_class: str, games: list[GameRecord], analyses: list[GameAnalysis],
-                   critical: list[dict], queen: dict[str, dict], study_n: int = 12) -> tuple[str, list]:
+                   critical: list[dict], queen: dict[str, dict], study_n: int = 12,
+                   patterns: dict | None = None) -> tuple[str, list]:
     by_uuid = {ga.game.uuid: ga for ga in analyses}
     trend_md, series = rating_trend(games)
     openings = {c: opening_stats(games, by_uuid, c) for c in ("white", "black")}
@@ -347,7 +395,10 @@ def build_markdown(user: str, time_class: str, games: list[GameRecord], analyses
     for i, f in enumerate(top_fixes(games, analyses, openings), 1):
         md += [f"{i}. **{f['title']}** — ~{f['points']:.1f} points / 100 games ({f['games']} games). "
                f"Evidence: {f['evidence']}. *{f['advice']}*"]
-    md += ["", "## Rating trend", "", trend_md, "",
+    md.append("")
+    if patterns:
+        md += patterns_section(patterns)
+    md += ["## Rating trend", "", trend_md, "",
            "## Results by colour", "", table(["colour", "games", "W", "D", "L", "score"], results_by_color(games)), ""]
 
     md += ["## Openings", "", "Grouped by opening family (from chess.com's ECOUrl). ⚠ = played often and scoring ≥5 points "

@@ -1,8 +1,9 @@
-"""`chess-learning review | extract | hints | report | all | web`."""
+"""`chess-learning review | extract | patterns | hints | report | all | web`."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -75,6 +76,39 @@ def cmd_hints(args):
     print(f"hints: {len(hs)}/{len(records)} positions at depth {args.hints_depth} -> {out} in {time.perf_counter() - t0:.1f}s")
 
 
+def cmd_patterns(args):
+    """Recurring missed/allowed tactical patterns across all reviewed games -> work/patterns.json, <out>/patterns.md."""
+    from .patterns import run_patterns, summary_text
+
+    user, games = _games(args)
+    engine = None
+    if not args.no_engine:
+        try:
+            engine = find_stockfish(getattr(args, "engine", None))
+        except SystemExit as e:
+            print(f"patterns: {e}; continuing without null-move threat checks", file=sys.stderr)
+    pj = run_patterns(user, games, Path(args.work), Path(args.out), time_class=args.time_class, since=args.since,
+                      min_class=args.min_class, min_occ=args.min_occ, min_games=args.min_games, engine_path=engine,
+                      threat_depth=args.threat_depth, workers=args.workers, max_engine=args.max_engine)
+    e, sec = pj["engine"], pj["seconds"]
+    print(f"patterns: {len(games)} {args.time_class} games, labelling {sec['label']}s; null-move threat checks: "
+          f"{e['threat_candidates']} candidates, {e['cached']} cached, {e['searched']} searched at depth {args.threat_depth} "
+          f"in {sec['engine']}s, {e['skipped_cap']} over the cap, {e['no_engine']} without engine; total {sec['total']}s")
+    print(summary_text(pj))
+    print(f"patterns: {args.work}/patterns.json, {args.work}/pattern_occurrences.jsonl, {args.out}/patterns.md")
+
+
+def _load_patterns(args) -> dict | None:
+    path = Path(args.work) / "patterns.json"
+    if not path.exists():
+        return None
+    pj = json.loads(path.read_text())
+    if pj.get("time_class") != args.time_class:
+        print(f"report: {path} is for {pj.get('time_class')} games; skipping the patterns section", file=sys.stderr)
+        return None
+    return pj
+
+
 def cmd_report(args):
     user, games = _games(args)
     all_games = load_games(Path(args.data) / user / "archives", user, args.time_class, args.since)
@@ -84,7 +118,7 @@ def cmd_report(args):
     queen = {r["id"]: r for r in read_jsonl(Path(args.queen))} if args.queen else {}
     if args.queen and not queen:
         print(f"report: {args.queen} missing or empty; continuing without model explanations", file=sys.stderr)
-    md, series = build_markdown(user, args.time_class, all_games, analyses, crit, queen, args.study)
+    md, series = build_markdown(user, args.time_class, all_games, analyses, crit, queen, args.study, _load_patterns(args))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(md)
@@ -94,7 +128,7 @@ def cmd_report(args):
 
 def cmd_all(args):
     t0 = time.perf_counter()
-    for step in (cmd_review, cmd_extract, cmd_hints, cmd_report):
+    for step in (cmd_review, cmd_extract, cmd_patterns, cmd_hints, cmd_report):
         step(args)
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
 
@@ -151,9 +185,21 @@ def main(argv=None):
     hs.add_argument("--engine", help="Stockfish path (default bin/stockfish, $STOCKFISH, PATH)")
     ha = argparse.ArgumentParser(add_help=False)  # `all`: --depth/--workers already belong to review
     ha.add_argument("--hints-depth", dest="hints_depth", type=int, default=18, help="Stockfish depth for hint facts (default 18)")
+    pt = argparse.ArgumentParser(add_help=False)  # `patterns` options shared with `all`
+    pt.add_argument("--min-class", choices=("inaccuracy", "mistake", "blunder"), default="mistake",
+                    help="weakest error class analysed (default mistake)")
+    pt.add_argument("--min-occ", type=int, default=8, help="'repeated' needs at least this many occurrences (default 8)")
+    pt.add_argument("--min-games", type=int, default=6, help="... in at least this many games (default 6)")
+    pt.add_argument("--threat-depth", type=int, default=10, help="null-move threat search depth (default 10)")
+    pt.add_argument("--max-engine", type=int, default=6000, help="max null-move searches per run (newest first)")
+    pt.add_argument("--no-engine", action="store_true", help="skip null-move searches (static threat rules only)")
+    pw = argparse.ArgumentParser(add_help=False)  # `patterns` alone: its own --workers/--engine
+    pw.add_argument("--workers", type=int, help="processes / Stockfish instances (default: all CPUs)")
+    pw.add_argument("--engine", help="Stockfish path (default bin/stockfish, $STOCKFISH, PATH)")
     for name, fn, parents in (("review", cmd_review, [common, rv]), ("extract", cmd_extract, [common, ex]),
+                              ("patterns", cmd_patterns, [common, pt, pw]),
                               ("hints", cmd_hints, [common, hs, llm]), ("report", cmd_report, [common, ex, rp]),
-                              ("all", cmd_all, [common, rv, ex, rp, ha, llm])):
+                              ("all", cmd_all, [common, rv, ex, rp, ha, llm, pt])):
         sp = sub.add_parser(name, parents=parents, help=fn.__doc__)
         sp.set_defaults(func=fn)
     web_common = argparse.ArgumentParser(add_help=False)
