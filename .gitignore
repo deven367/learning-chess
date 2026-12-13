@@ -1,5 +1,5 @@
 # User game data (re-fetchable from the public chess.com API)
-data/
+/data/
 # Analysis outputs
 reports/out/
 work/
