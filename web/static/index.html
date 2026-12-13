@@ -22,6 +22,7 @@
   </nav>
   <span class="spacer"></span>
   <span id="who" class="muted small"></span>
+  <span id="sync" class="sync" title="Study progress sync">sync…</span>
   <button id="theme" class="ghost" title="Toggle light / dark" aria-label="Toggle light / dark"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor"/></svg></button>
   <button id="help" class="ghost" title="Keyboard shortcuts">?</button>
 </header>
@@ -29,16 +30,26 @@
 <dialog id="keys">
   <h3>Keyboard</h3>
   <table class="keys">
-    <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>step through moves / Stockfish line</td></tr>
-    <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>first / last move (game viewer)</td></tr>
-    <tr><td><kbd>Space</kbd></td><td>show the answer</td></tr>
+    <tr><th colspan="2">Trainer — before you answer</th></tr>
+    <tr><td>drag / click</td><td>play your move; a first wrong move gets one more try</td></tr>
     <tr><td><kbd>H</kbd></td><td>next hint (nudge → threat → themes → piece); counts toward the suggested grade</td></tr>
-    <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>grade: again / hard / good / easy</td></tr>
+    <tr><td><kbd>Space</kbd></td><td>show the answer</td></tr>
+    <tr><td><kbd>S</kbd></td><td>skip: next card, nothing recorded, gone for the rest of the session</td></tr>
+    <tr><th colspan="2">Trainer — after the answer</th></tr>
+    <tr><td><kbd>Enter</kbd> <kbd>N</kbd></td><td>next puzzle (records the suggested grade)</td></tr>
+    <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>grade and move on: again / hard / good / easy · learnt (4 retires the position)</td></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>step through Stockfish's line</td></tr>
+    <tr><th colspan="2">Session summary</th></tr>
+    <tr><td><kbd>Enter</kbd> / <kbd>R</kbd></td><td>next 10 / retry misses</td></tr>
+    <tr><th colspan="2">Anywhere</th></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd> <kbd>Home</kbd> <kbd>End</kbd></td><td>moves in the game viewer</td></tr>
     <tr><td><kbd>F</kbd></td><td>flip the board</td></tr>
+    <tr><td><kbd>?</kbd></td><td>this help</td></tr>
   </table>
+  <p class="small muted rule"><b>Mastered:</b> <span id="mastery-rule"></span></p>
   <form method="dialog"><button>Close</button></form>
 </dialog>
 <div id="tip" class="tip" hidden></div>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

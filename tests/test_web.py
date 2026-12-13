@@ -64,6 +64,11 @@ def test_bundle_without_queen(setup):
     st = build_bundle(USER, games, tmp / "work", out, None, None, workers=1)
     assert st["reviewed"] == len(games) == 18 and st["positions"] > 0 and st["guided"] == st["unguided"] == 0
     assert (out / "index.html").exists() and (out / "app.js").exists() and (out / "app.css").exists()
+    # the app's ES modules ship with it, and index.html loads app.js as a module
+    for name in ("study.js", "progress.js"):
+        assert (out / name).read_text() == (Path(__file__).parents[1] / "web" / "static" / name).read_text()
+    assert '<script type="module" src="app.js">' in (out / "index.html").read_text()
+    assert 'from "./study.js"' in (out / "app.js").read_text() and not (out / "tests").exists()
     idx = _load(out, "index.json")
     assert set(idx) >= {"meta", "rating", "top5", "phases", "openings", "time", "conversion", "tactics", "endings", "positions"}
     assert idx["meta"]["user"] == USER and idx["meta"]["reviewed"] == 18

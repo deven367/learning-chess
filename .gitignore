@@ -13,3 +13,8 @@ bin/
 models/
 *.safetensors
 /web/dist/
+
+# study-app smoke artefacts
+/web/tests/shots/
+/web/tests/tmp_progress*.json
+/web/tests/.profiles/
