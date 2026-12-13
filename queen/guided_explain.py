@@ -55,8 +55,11 @@ HINT_PROMPTS = {
 }
 TIER_RANK = {'exact': 2, 'near': 1, 'none': 0}
 MATE_CP = 100_000
-# "1..." right before a move atom: the model restarts a variation from the root.
-ROOT_MARK = re.compile(r'(?<![\d.])1\.\.\.\s*$')
+# Phrases that introduce a root candidate ("The alternative 1...", "The best move is 1.").
+# Move numbers are not a usable cue: in native output the player's SECOND move is also
+# numbered "1...", while hinted output numbers moves normally.
+ROOT_CUE = re.compile(r'(?i)(?:alternative|candidate|best move is|instead of|rather than)'
+                      r'\s*(?:\d+\.(?:\.\.)?\s*)?$')
 BEST_IS = re.compile(r'best move is\s*(?:\d+\.(?:\.\.)?\s*)?$', re.I)
 
 
@@ -135,7 +138,8 @@ def san_section(raw, root, an):
 
     Atoms are replayed on a stack of positions along the current variation: an atom is
     tried at the newest position first, then back towards the root (a sibling or a new
-    variation); after "1..." the root is tried first. Unplayable atoms stay as tokens.
+    variation); after "The alternative/candidate", "best move is", "instead of" or
+    "rather than" the root is tried first. Unplayable atoms stay as tokens.
     Returns (text, [(fen_before, san), ...]).
     """
     import chess
@@ -144,7 +148,7 @@ def san_section(raw, root, an):
     out, moves, pos = [], [], 0
     for m in an.MOVE.finditer(raw):
         order = list(range(len(stack) - 1, -1, -1))
-        if ROOT_MARK.search(raw[max(0, m.start() - 12):m.start()]):
+        if ROOT_CUE.search(raw[max(0, m.start() - 40):m.start()]):
             order = [0] + order[:-1]
         hit = None
         for i in order:
@@ -224,6 +228,45 @@ def rank(s):
             -(a['gap'] or 0.0), -s['order'])
 
 
+def parsed_fields(raw, board, an, Translator):
+    """Text-derived output fields: text, sections, sections_san, critical_line_san."""
+    tr = Translator(board.turn)
+    fields = an.field_map(raw)
+    sections = {v: tr.decode_absolute(fields.get(k, '')) for k, v in SECTION_NAMES.items()}
+    sections_san = {v: tr.decode_absolute(san_section(fields.get(k, ''), board, an)[0])
+                    for k, v in SECTION_NAMES.items()}
+    crit_san, b = [], board.copy(stack=False)
+    for step in an.parse_critical(board.fen(), raw)['legal_steps']:
+        mv = b.parse_uci(step['uci'])
+        crit_san.append(b.san(mv))
+        b.push(mv)
+    return {'text': tr.decode_absolute(raw), 'sections': sections, 'sections_san': sections_san,
+            'critical_line_san': crit_san}
+
+
+def rebuild(path, an, Translator):
+    """Re-derive the text fields of an existing output from raw_text (CPU only, atomic)."""
+    import chess
+    tmp = path.with_name(path.name + '.rebuild.tmp')
+    n = changed = 0
+    with path.open(encoding='utf-8') as src, tmp.open('w', encoding='utf-8') as dst:
+        for line in src:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            if r.get('raw_text') and 'error' not in r:
+                new = parsed_fields(r['raw_text'], chess.Board(r['fen']), an, Translator)
+                changed += any(r.get(k) != v for k, v in new.items())
+                r.update(new)
+                n += 1
+            dst.write(json.dumps(r, ensure_ascii=False) + '\n')
+        dst.flush()
+        os.fsync(dst.fileno())
+    os.replace(tmp, path)
+    log(f'rebuilt {n} records in {path}; {changed} changed')
+    print(json.dumps({'rebuilt': n, 'changed': changed}))
+
+
 def build_record(rec, board, target, sel, n_tried, methods_tried, an, Translator):
     tr = Translator(board.turn)
     out = {**rec, 'target_uci': target.uci(), 'target_san': board.san(target)}
@@ -237,21 +280,11 @@ def build_record(rec, board, target, sel, n_tried, methods_tried, an, Translator
                     'finish_reason': None, 'generated_tokens': None, 'request_seed': None})
         return out
     a, raw = sel['assess'], sel['text']
-    fields = an.field_map(raw)
-    sections = {v: tr.decode_absolute(fields.get(k, '')) for k, v in SECTION_NAMES.items()}
-    sections_san = {v: tr.decode_absolute(san_section(fields.get(k, ''), board, an)[0])
-                    for k, v in SECTION_NAMES.items()}
-    crit_san, b = [], board.copy(stack=False)
-    for step in an.parse_critical(board.fen(), raw)['legal_steps']:
-        mv = b.parse_uci(step['uci'])
-        crit_san.append(b.san(mv))
-        b.push(mv)
     explained = board.parse_uci(a['uci'])
     out.update({'match': a['tier'], 'explained_uci': a['uci'], 'explained_san': board.san(explained),
                 'explained_win_gap': a['gap'], 'samples_tried': n_tried,
                 'method': METHOD_LABEL[sel['method']], 'mentions_played': a['mentions_played'],
-                'sections': sections, 'sections_san': sections_san, 'critical_line_san': crit_san,
-                'text': tr.decode_absolute(raw), 'raw_text': raw,
+                **parsed_fields(raw, board, an, Translator), 'raw_text': raw,
                 'finish_reason': sel['finish_reason'], 'generated_tokens': sel['generated_tokens'],
                 'request_seed': sel['seed']})
     return out
@@ -272,12 +305,15 @@ def parse_schedule(text):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--model-dir', type=Path, default=DEFAULT_MODEL_DIR)
-    p.add_argument('--input', type=Path, required=True)
+    p.add_argument('--input', type=Path, help='required unless --rebuild')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--schedule', default='hint:4,hint:8,native:8')
     p.add_argument('--until', choices=['exact', 'exact_played'], default='exact_played',
                    help='stop sampling a position once it has such a sample')
     p.add_argument('--no-early-stop', action='store_true', help='run every stage for every position')
+    p.add_argument('--rebuild', action='store_true',
+                   help='only re-derive text/sections/sections_san/critical_line_san of --output '
+                        'from raw_text (CPU, no model), e.g. after a parser change')
     p.add_argument('--dump-samples', type=Path, help='also append every sample + its assessment here')
     p.add_argument('--stockfish', type=Path, default=DEFAULT_STOCKFISH)
     p.add_argument('--sf-depth', type=int, default=16)
@@ -313,6 +349,11 @@ def main():
     from utils import analysis as an
     from utils.translate_helpers import Translator
 
+    if args.rebuild:
+        rebuild(args.output, an, Translator)
+        return
+    if args.input is None:
+        p.error('--input is required')
     done = load_done_ids(args.output)
     todo, errors, n_in = [], [], 0
     for rec, err in parse_input(args.input, chess):
