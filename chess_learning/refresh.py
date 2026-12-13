@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 from .engine import Settings, find_stockfish, review_games
 from .games import load_games
+from .patterns import practice_display
 
 FETCH_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "fetch_chesscom_games.py"
 INSIGHTS_VERSION = 1
@@ -161,6 +162,7 @@ def build_insights(pj: dict, stats: dict | None, time_class: str, new_games: int
     top = []
     for t in pj.get("summary", {}).get("top_repeated", [])[:3]:
         full = by_key.get(t["key"], {})
+        practice, practice_url = practice_display(full.get("practice") or {})
         top.append({
             "name": t["name"],
             "occurrences": t["occurrences"],
@@ -170,6 +172,8 @@ def build_insights(pj: dict, stats: dict | None, time_class: str, new_games: int
             "arrow": t.get("arrow", ""),
             "themes": t.get("chesscom_themes", []),
             "habit": (full.get("practice") or {}).get("habit", ""),
+            "practice": practice,
+            "practice_url": practice_url,
         })
     cls = (stats or {}).get(f"chess_{time_class}") or {}
     return {

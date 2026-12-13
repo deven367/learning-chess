@@ -293,11 +293,57 @@ def test_json_shape_and_summary():
               "wp_lost_mean", "share_of_errors", "points_per_100", "chance_per_100", "trend", "repeated", "monthly",
               "examples", "variants", "practice", "mostly"):
         assert k in p, k
-    assert set(p["practice"]) == {"chesscom_themes", "habit", "checklist", "line"}
+    assert set(p["practice"]) == {"chesscom", "lichess", "chesscom_themes", "chesscom_status", "lichess_theme",
+                                  "lichess_url", "habit", "checklist", "line"}
     assert p["practice"]["chesscom_themes"] == ["Hanging Piece"] and p["mostly"] == "allowed"
+    assert p["practice"]["chesscom_status"] == "likely" and p["practice"]["lichess_theme"] == "hangingPiece"
     assert set(p["trend"]) >= {"recent_per100", "prior_per100", "direction", "arrow", "z"}
     top = pj["summary"]["top_repeated"]
     assert len(top) == 1 and top[0]["key"] == "hung_piece" and "Hanging Piece" in top[0]["advice"]
     assert pj["totals"]["unclassified"] == 1 and pj["totals"]["tactical_pct"] == round(100 * 10 / 11, 1)
     # every motif has practice advice and a name
     assert set(P.PRACTICE) == set(P.MOTIFS)
+
+
+# ---------------------------------------------------------------- practice mapping (chess.com themes removed Sept 2026)
+
+
+def test_practice_mapping_has_no_removed_chesscom_theme_and_a_lichess_key():
+    assert set(P.PRACTICE) == set(P.MOTIFS)
+    for key, spec in [*P.PRACTICE.items(), ("endgame", P.ENDGAME_PRACTICE)]:
+        cc, li = spec["chesscom"], spec["lichess"]
+        assert not set(cc["themes"]) & set(P.CHESSCOM_REMOVED), key
+        assert cc["status"] == ("likely" if cc["themes"] else "removed" if cc["removed"] else "none"), key
+        assert li["theme"] in P.LICHESS_THEMES and li["url"] == f"https://lichess.org/training/{li['theme']}", key
+    # the cases the user hit: defence-type patterns point at lichess, not at the removed chess.com Defense theme
+    for key in ("missed_threat", "defensive_resource"):
+        assert P.PRACTICE[key]["chesscom"]["themes"] == [] and P.PRACTICE[key]["chesscom"]["removed"] == ["Defense"]
+        assert P.PRACTICE[key]["lichess"]["theme"] == "defensiveMove"
+    assert P.PRACTICE["walked_into_mate"]["lichess"]["theme"] == "defensiveMove"
+    assert P.PRACTICE["deflection"]["chesscom"]["status"] == "removed"
+    assert P.PRACTICE["removal_of_defender"]["lichess"]["theme"] == "capturingDefender"
+    assert P.PRACTICE["zwischenzug"]["lichess"]["theme"] == "intermezzo"
+    assert P.PRACTICE["winning_exchange"]["chesscom"]["status"] == "none"
+
+
+def test_patterns_json_and_markdown_carry_the_lichess_fallback():
+    games = [{"uuid": f"g{i}", "end_time": ts("2026-06-01") + i, "score": 0.0} for i in range(12)]
+    occs = [_o(f"g{i}", "2026-06-01", allowed={"missed_threat": "x"}, missed={"fork": "knight fork"}) for i in range(10)]
+    pj = P.aggregate(occs, games, min_occ=8, min_games=6)
+    pj.update(user="u", time_class="rapid", params={"min_class": "mistake", "min_occ": 8, "min_games": 6})
+    by_key = {p["key"]: p for p in pj["patterns"]}
+    mt, fk = by_key["missed_threat"]["practice"], by_key["fork"]["practice"]
+    assert mt["chesscom_themes"] == [] and mt["chesscom_status"] == "removed"
+    assert mt["lichess_theme"] == "defensiveMove" and mt["lichess_url"] == "https://lichess.org/training/defensiveMove"
+    assert fk["chesscom_themes"] == ["Fork"] and fk["chesscom_status"] == "likely" and "lichess fork" in fk["line"]
+    top = {t["key"]: t for t in pj["summary"]["top_repeated"]}
+    assert top["missed_threat"]["lichess_theme"] == "defensiveMove" and top["missed_threat"]["chesscom_themes"] == []
+    assert "lichess.org/training/defensiveMove" in top["missed_threat"]["advice"]
+    assert "chess.com has no theme for this since Sep 2026" in top["missed_threat"]["advice"]
+    assert "Custom Puzzles → Fork (or free: lichess fork" in top["fork"]["advice"]
+    md = P.onepager(pj)
+    assert "lichess.org/training/defensiveMove" in md and "Defense" not in md.replace("Defense, Deflection", "")
+    assert "could not be confirmed" in md
+    assert P.practice_display(mt) == ("lichess.org/training/defensiveMove (chess.com removed its Defense theme)",
+                                      "https://lichess.org/training/defensiveMove")
+    assert P.practice_display(fk) == ("chess.com Puzzles → Custom → Fork", "https://www.chess.com/puzzles/learning")

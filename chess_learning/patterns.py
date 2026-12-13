@@ -88,8 +88,9 @@ Aggregation (one pattern = one motif; missed and allowed are counted separately 
                    'n/a' with < 10 games on either side. monthly = count per 100 games of each month (volume-normalised).
   repeated         >= min_occ occurrences (default 8) in >= min_games distinct games (default 6) and >= 1 in the window.
 
-chess.com practice: the puzzle theme names in PRACTICE are chess.com's as far as known; chess.com changed its puzzle
-theme taxonomy in Sept 2026, so double-check the names in Puzzles -> Custom Puzzles. Move links: chess.com's `?move=`
+Practice: PRACTICE maps each pattern to chess.com Custom Puzzles themes (status likely/removed/none; names reported
+removed in Sept 2026 are never listed), a free lichess puzzle theme (lichess.org/training/<key>) and a habit; double-check
+the chess.com names in Puzzles -> Custom Puzzles. Move links: chess.com's `?move=`
 URL parameter is undocumented, so examples link the game and state the move number (the JSON also carries
 `half_move_index` = the number of half-moves played before the error).
 """
@@ -170,54 +171,97 @@ CONTEXT = {
     "unclassified": "Unclassified (no tactical label)",
 }
 CHECKLIST = "Before every move: checks, captures, threats - for both sides."
-# chess.com puzzle themes (double-check the names in Puzzles -> Custom Puzzles: chess.com reworked them in Sept 2026),
-# plus a one-line over-the-board habit for the missed and the allowed side.
+# ---- practice mapping -------------------------------------------------------------------------------------------
+# chess.com reworked its puzzle themes in Sept 2026 (support.chess.com/en/articles/8708983: "custom puzzles may
+# temporarily have fewer themes available"). Members and a staff reply report these were REMOVED, so no pattern may
+# list them as a chess.com theme (tests enforce it); where one was the natural fit, `removed` records it and the
+# lichess theme is the free fallback. The remaining chess.com names are unconfirmed (the Custom Puzzles menu is
+# client-rendered): status "likely" = not reported removed, so check them in the app.
+# Lichess keys are lichess.org/training/<key> (free, no account); verified against lila's puzzleTheme.xml.
+CHESSCOM_REMOVED = ("Defense", "Clearance", "Sacrifice", "Decoy", "Deflection", "Interference")
+LICHESS_THEMES = frozenset((
+    "advancedPawn attraction backRankMate capturingDefender clearance defensiveMove deflection discoveredAttack "
+    "discoveredCheck doubleCheck endgame exposedKing fork hangingPiece interference intermezzo mateIn1 mateIn2 mateIn3 "
+    "mateIn4 mateIn5 pin promotion quietMove sacrifice skewer trappedPiece xRayAttack zugzwang").split())
+LICHESS_URL = "https://lichess.org/training/{}"
+CHESSCOM_PRACTICE_URL = "https://www.chess.com/puzzles/learning"  # Puzzles -> Custom Puzzles
+CHESSCOM_SINCE = "since Sep 2026"
+
+
+def _practice(themes: list[str], lichess: str, missed: str, allowed: str, removed: tuple[str, ...] = ()) -> dict:
+    """chess.com themes (names not reported removed) + status, the free lichess theme, and the two habits."""
+    assert lichess in LICHESS_THEMES and not set(themes) & set(CHESSCOM_REMOVED), (themes, lichess)
+    return {"chesscom": {"themes": themes, "status": "likely" if themes else "removed" if removed else "none",
+                         "removed": list(removed)},
+            "lichess": {"theme": lichess, "url": LICHESS_URL.format(lichess)}, "habits": (missed, allowed)}
+
+
+# per pattern: chess.com themes / lichess theme / habit when you missed it / habit when you allowed it.
 PRACTICE = {
-    "fork": (["Fork"], "Every move, look for one piece (knight, queen, pawn) that can hit two targets at once.",
-             "Before moving, check where enemy knights and the queen can jump: any square hitting two of yours?"),
-    "pin": (["Pin"], "Look for enemy pieces lined up with their king or queen and put a bishop/rook on that line.",
-            "Don't park a piece in front of your king or queen on an open line facing an enemy bishop/rook/queen."),
-    "skewer": (["Skewer"], "When their king or queen stands in front of another piece on a line, check it from behind.",
-               "Keep your king and queen (or king and rook) off the same open line as enemy sliders."),
-    "discovered_attack": (["Discovered Attack"], "Which of your pieces blocks your own rook/bishop/queen? Move it with a threat.",
-                          "Watch enemy pieces standing in front of their own sliders: their move can uncover an attack."),
-    "double_check": (["Discovered Attack"], "Look for a move that checks with two pieces: only a king move answers it.",
-                     "When an enemy piece screens a slider aimed at your king, expect a double check."),
-    "removal_of_defender": (["Deflection"], "Ask who defends the piece you want, then capture or chase that defender first.",
-                            "Before trading, ask what the piece you give up was defending."),
-    "deflection": (["Deflection"], "Can a sacrifice drag a defender away from the square it guards?",
-                   "Before taking a sacrificed piece, ask what your capturing piece stops guarding."),
-    "attraction": (["Attraction"], "Can a sacrifice pull the enemy king onto a square where you check it?",
-                   "Before taking a sacrifice with your king, look at the checks that follow."),
-    "overloaded_piece": (["Deflection"], "Find an enemy piece guarding two things: take one, then the other.",
-                         "Don't let one piece guard two things; add a second defender."),
-    "trapped_piece": (["Trapped Piece"], "Look for enemy pieces with no safe squares and attack them.",
-                      "Before sending a piece deep (pawn grabs, rim squares), check its way back."),
-    "promotion": (["Promotion", "Endgame"], "Count the pawn race: push passed pawns with tempo.",
-                  "Stop passed pawns early: blockade with a piece and count the race."),
-    "zwischenzug": (["Zwischenzug"], "Before the automatic recapture, look for a check or bigger threat first.",
-                    "Before you capture, check whether they have an in-between check instead of recapturing."),
-    "defensive_resource": (["Defense"], "Under threat, list every defence (move, guard, block, counter-check) before giving up.",
-                           "Under threat, list every defence before giving up."),
-    "missed_threat": (["Defense"], "After every enemy move, ask what it attacks now.",
-                      "After every enemy move, ask what it attacks now; answer the threat before your own plan."),
-    "hung_piece": (["Hanging Piece"], "Blunder check before you let go of the piece.",
-                   "Blunder check before you let go: what can capture on the square you go to, and what did the piece guard?"),
-    "hanging_piece": (["Hanging Piece"], "After every enemy move, scan for undefended enemy pieces and take free material.",
-                      "Keep your pieces defended."),
-    "missed_recapture": (["Hanging Piece"], "After they capture, recapture first unless you have a check or a bigger threat.",
-                         "After they capture, recapture first."),
-    "winning_exchange": ([], "Look for captures where a cheaper piece takes a more valuable one.",
-                         "Don't leave pieces where a cheaper enemy piece can take them."),
-    "mate_in_1": (["Mate in 1"], "Checks first: look at every check, every move. Is one of them mate?", ""),
-    "mate_in_2": (["Mate in 2"], "Checks first: look at every check and the replies to it. Is there a forced mate?", ""),
-    "mate_in_3plus": (["Mate in 3"], "When their king is short of squares, calculate the forcing checks to the end.", ""),
-    "walked_into_mate": (["Mate in 1", "Mate in 2"], "",
-                         "Before each move, list every enemy check after it, most of all near your king."),
-    "back_rank_mate": (["Back Rank Mate"], "Is their back rank guarded? Look for rook/queen checks on it.",
-                       "Give your king air (h3/g3, ...h6/...g6) once the back rank is weak."),
+    "fork": _practice(["Fork"], "fork", "Every move, look for one piece (knight, queen, pawn) that can hit two targets at once.",
+                      "Before moving, check where enemy knights and the queen can jump: any square hitting two of yours?"),
+    "pin": _practice(["Pin"], "pin", "Look for enemy pieces lined up with their king or queen and put a bishop/rook on that line.",
+                     "Don't park a piece in front of your king or queen on an open line facing an enemy bishop/rook/queen."),
+    "skewer": _practice(["Skewer"], "skewer", "When their king or queen stands in front of another piece on a line, check it from behind.",
+                        "Keep your king and queen (or king and rook) off the same open line as enemy sliders."),
+    "discovered_attack": _practice(["Discovered Attack"], "discoveredAttack",
+                                   "Which of your pieces blocks your own rook/bishop/queen? Move it with a threat.",
+                                   "Watch enemy pieces standing in front of their own sliders: their move can uncover an attack."),
+    # lichess has a dedicated doubleCheck theme; chess.com has none of its own, Discovered Attack is the nearest
+    "double_check": _practice(["Discovered Attack"], "doubleCheck",
+                              "Look for a move that checks with two pieces: only a king move answers it.",
+                              "When an enemy piece screens a slider aimed at your king, expect a double check."),
+    # chess.com's only fit was Deflection (removed); lichess capturingDefender = "capture the defender" exactly
+    "removal_of_defender": _practice([], "capturingDefender",
+                                     "Ask who defends the piece you want, then capture or chase that defender first.",
+                                     "Before trading, ask what the piece you give up was defending.", ("Deflection",)),
+    "deflection": _practice([], "deflection", "Can a sacrifice drag a defender away from the square it guards?",
+                            "Before taking a sacrificed piece, ask what your capturing piece stops guarding.", ("Deflection",)),
+    "attraction": _practice(["Attraction"], "attraction", "Can a sacrifice pull the enemy king onto a square where you check it?",
+                            "Before taking a sacrifice with your king, look at the checks that follow."),
+    # an overloaded piece is exploited by deflection (chess.com's Deflection is gone); lichess has no overload theme
+    "overloaded_piece": _practice([], "deflection", "Find an enemy piece guarding two things: take one, then the other.",
+                                  "Don't let one piece guard two things; add a second defender.", ("Deflection",)),
+    "trapped_piece": _practice(["Trapped Piece"], "trappedPiece", "Look for enemy pieces with no safe squares and attack them.",
+                               "Before sending a piece deep (pawn grabs, rim squares), check its way back."),
+    # lichess advancedPawn is the other candidate; promotion is the closer match to "pawn race / promote"
+    "promotion": _practice(["Promotion", "Endgame"], "promotion", "Count the pawn race: push passed pawns with tempo.",
+                           "Stop passed pawns early: blockade with a piece and count the race."),
+    "zwischenzug": _practice(["Zwischenzug"], "intermezzo", "Before the automatic recapture, look for a check or bigger threat first.",
+                             "Before you capture, check whether they have an in-between check instead of recapturing."),
+    # chess.com's Defense theme was removed; lichess defensiveMove = "find the only move that saves the position"
+    "defensive_resource": _practice([], "defensiveMove",
+                                    "Under threat, list every defence (move, guard, block, counter-check) before giving up.",
+                                    "Under threat, list every defence before giving up.", ("Defense",)),
+    "missed_threat": _practice([], "defensiveMove", "After every enemy move, ask what it attacks now.",
+                               "After every enemy move, ask what it attacks now; answer the threat before your own plan.",
+                               ("Defense",)),
+    "hung_piece": _practice(["Hanging Piece"], "hangingPiece", "Blunder check before you let go of the piece.",
+                            "Blunder check before you let go: what can capture on the square you go to, and what did the piece guard?"),
+    "hanging_piece": _practice(["Hanging Piece"], "hangingPiece",
+                               "After every enemy move, scan for undefended enemy pieces and take free material.",
+                               "Keep your pieces defended."),
+    # a recapture is the same "take the loose piece" skill
+    "missed_recapture": _practice(["Hanging Piece"], "hangingPiece",
+                                  "After they capture, recapture first unless you have a check or a bigger threat.",
+                                  "After they capture, recapture first."),
+    # chess.com never had a "win material" theme. Lichess has `advantage` but it is not in the verified key list, so
+    # hangingPiece (take what is loose / trade up) is the closest verified training theme.
+    "winning_exchange": _practice([], "hangingPiece", "Look for captures where a cheaper piece takes a more valuable one.",
+                                  "Don't leave pieces where a cheaper enemy piece can take them."),
+    "mate_in_1": _practice(["Mate in 1"], "mateIn1", "Checks first: look at every check, every move. Is one of them mate?", ""),
+    "mate_in_2": _practice(["Mate in 2"], "mateIn2",
+                           "Checks first: look at every check and the replies to it. Is there a forced mate?", ""),
+    "mate_in_3plus": _practice(["Mate in 3"], "mateIn3",
+                               "When their king is short of squares, calculate the forcing checks to the end.", ""),
+    # the skill is seeing the opponent's mating threat, so lichess defensiveMove (not a mate-in-N theme); on chess.com
+    # solving Mate in 1/2 builds the pattern recognition
+    "walked_into_mate": _practice(["Mate in 1", "Mate in 2"], "defensiveMove", "",
+                                  "Before each move, list every enemy check after it, most of all near your king."),
+    "back_rank_mate": _practice(["Back Rank Mate"], "backRankMate", "Is their back rank guarded? Look for rook/queen checks on it.",
+                                "Give your king air (h3/g3, ...h6/...g6) once the back rank is weak."),
 }
-ENDGAME_PRACTICE = (["Endgame"], "Practise this endgame type on chess.com (Puzzles theme Endgame, or a drill).")
+ENDGAME_PRACTICE = _practice(["Endgame"], "endgame", "Practise this endgame type with a drill or the Endgame puzzle theme.", "")
 
 
 # ---------------------------------------------------------------- board helpers
@@ -904,7 +948,7 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
         recent = st["trend"]["recent_count"]
         variants = Counter(o["missed"][key] for o in missed) + Counter(o["allowed"][key] for o in allowed)
         side_items = [(o, "missed") for o in missed] + [(o, "allowed") for o in allowed if key not in o["missed"]]
-        themes, habit_m, habit_a = PRACTICE[key]
+        habit_m, habit_a = PRACTICE[key]["habits"]
         mostly = "missed" if len(missed) >= len(allowed) else "allowed"
         habit = (habit_m if mostly == "missed" else habit_a) or habit_m or habit_a
         patterns.append({
@@ -918,8 +962,7 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
             "variants": dict(variants.most_common(6)),
             "monthly": _monthly(items, ctx),
             "examples": pick_examples(side_items, key, as_of, n_examples),
-            "practice": {"chesscom_themes": themes, "habit": habit, "checklist": CHECKLIST,
-                         "line": practice_line(themes, habit)},
+            "practice": practice_block(PRACTICE[key], habit),
         })
     patterns.sort(key=lambda p: (-p["rank_score"], -p["games"], p["key"]))
     for i, p in enumerate(patterns, 1):
@@ -933,8 +976,7 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
         entry = {"key": key, "name": name, **st, "share_of_errors": round(len(items) / n_err, 4) if n_err else 0.0,
                  "monthly": _monthly(items, ctx)}
         if key.startswith("endgame_"):
-            entry["practice"] = {"chesscom_themes": ENDGAME_PRACTICE[0], "habit": ENDGAME_PRACTICE[1],
-                                 "line": practice_line(*ENDGAME_PRACTICE)}
+            entry["practice"] = practice_block(ENDGAME_PRACTICE, ENDGAME_PRACTICE["habits"][0])
         context.append(entry)
     tactical = sum(bool(o["missed"] or o["allowed"]) for o in occs)
     totals = {"games": len(games), "errors": n_err, "errors_per_game": round(n_err / len(games), 2) if games else 0.0,
@@ -948,9 +990,38 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
             "summary": summarize(patterns)}
 
 
-def practice_line(themes: list[str], habit: str) -> str:
-    where = f"chess.com Puzzles → Custom Puzzles, theme {' / '.join(themes)}" if themes else "chess.com Puzzles (rated)"
-    return f"{where}. Habit: {habit}"
+def practice_where(pr: dict) -> str:
+    """One sentence on where to practise. Likely chess.com theme: use it, lichess is the free alternative; removed or no
+    theme: say so and point at the lichess theme (chess.com's rated Puzzles + the habit are the fallback there)."""
+    cc, li = pr["chesscom"], pr["lichess"]
+    if cc["themes"]:
+        return (f"chess.com Puzzles → Custom Puzzles → {' / '.join(cc['themes'])} "
+                f"(or free: lichess {li['theme']}, {li['url']})")
+    since = f" {CHESSCOM_SINCE}" if cc["status"] == "removed" else ""
+    return (f"chess.com has no theme for this{since} → practise free on lichess: {li['url']}; "
+            "on chess.com use rated Puzzles with the habit below")
+
+
+def practice_block(spec: dict, habit: str) -> dict:
+    """The `practice` object of a pattern/context entry. chesscom_themes stays (flat) for older readers."""
+    cc, li = spec["chesscom"], spec["lichess"]
+    pr = {"chesscom": cc, "lichess": li, "chesscom_themes": cc["themes"], "chesscom_status": cc["status"],
+          "lichess_theme": li["theme"], "lichess_url": li["url"], "habit": habit, "checklist": CHECKLIST}
+    pr["line"] = f"{practice_where(pr)}. Habit: {habit}"
+    return pr
+
+
+def practice_display(pr: dict) -> tuple[str, str]:
+    """(ready-to-show string, link) for a dashboard widget: 'chess.com Puzzles → Custom → Fork' when chess.com has
+    the theme (link: Custom Puzzles), else 'lichess.org/training/defensiveMove (chess.com removed its Defense theme)'."""
+    cc, li = pr.get("chesscom") or {}, pr.get("lichess") or {}
+    if cc.get("themes"):
+        return f"chess.com Puzzles → Custom → {' / '.join(cc['themes'])}", CHESSCOM_PRACTICE_URL
+    if not li:
+        return "", CHESSCOM_PRACTICE_URL
+    gone = (f"chess.com removed its {' / '.join(cc['removed'])} theme" if cc.get("removed")
+            else "chess.com has no theme for this")
+    return f"{li['url'].removeprefix('https://')} ({gone})", li["url"]
 
 
 def trend_text(t: dict) -> str:
@@ -969,7 +1040,8 @@ def summarize(patterns: list[dict], n: int = 3) -> dict:
             "occurrences": p["occurrences"], "missed": p["missed"]["occurrences"], "allowed": p["allowed"]["occurrences"],
             "games": p["games"], "points_per_100": p["points_per_100"], "chance_per_100": p["chance_per_100"],
             "trend": p["trend"]["direction"], "arrow": p["trend"]["arrow"],
-            "chesscom_themes": p["practice"]["chesscom_themes"],
+            "chesscom_themes": p["practice"]["chesscom_themes"], "chesscom_status": p["practice"]["chesscom_status"],
+            "lichess_theme": p["practice"]["lichess_theme"], "lichess_url": p["practice"]["lichess_url"],
             "advice": f"{p['name']}: {p['occurrences']}× in {p['games']} games, mostly {p['mostly']} "
                       f"({p[p['mostly']]['occurrences']}×), ~{p['points_per_100']:.1f} pts/100 games. {p['practice']['line']}",
         } for p in top],
@@ -1017,7 +1089,7 @@ def onepager(pj: dict, n_top: int = 3, n_more: int = 4) -> str:
                f"- **{p['occurrences']}×** in {p['games']} games (missed {p['missed']['occurrences']}, allowed "
                f"{p['allowed']['occurrences']}) · ~{p['points_per_100']:.1f} points lost per 100 games",
                f"- Last {pj['window_days']} days: {trend_text(p['trend'])}",
-               f"- **On chess.com:** {_where(p)}",
+               f"- **Practise:** {practice_where(p['practice'])}",
                f"- **Habit:** {p['practice']['habit']}"]
         for e in p["examples"][:2]:
             md.append(f"- {example_line(e)}")
@@ -1027,17 +1099,14 @@ def onepager(pj: dict, n_top: int = 3, n_more: int = 4) -> str:
         md += ["## Also worth watching", ""]
         for p in more:
             md.append(f"- **{p['name']}**: {p['occurrences']}× in {p['games']} games, ~{p['points_per_100']:.1f} pts/100 games, "
-                      f"{p['trend']['arrow']} {p['trend']['direction']}. {_where(p)}")
+                      f"{p['trend']['arrow']} {p['trend']['direction']}. {practice_where(p['practice'])}")
         md.append("")
     md += ["## Every move", "", f"- {CHECKLIST}", "",
-           "_Puzzle theme names are chess.com's as far as known; chess.com reworked its puzzle themes in Sept 2026, so check "
-           "the exact names under Puzzles → Custom Puzzles. Game links open the game: jump to the move number shown._", ""]
+           "_chess.com reworked its puzzle themes in Sept 2026 and removed several (Defense, Deflection, Clearance, Sacrifice, "
+           "Decoy, Interference). The remaining theme names could not be confirmed (the menu is client-rendered), so check "
+           "them under Puzzles → Custom Puzzles; the lichess themes are free and need no account. "
+           "Game links open the game: jump to the move number shown._", ""]
     return "\n".join(md)
-
-
-def _where(p: dict) -> str:
-    th = p["practice"]["chesscom_themes"]
-    return f"Puzzles → Custom Puzzles → theme *{' / '.join(th)}*" if th else "rated Puzzles (no single theme fits)"
 
 
 def summary_text(pj: dict, n: int = 10) -> str:

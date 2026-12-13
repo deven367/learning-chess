@@ -15,7 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "data"
 REPO = Path(__file__).resolve().parents[1]
 INSIGHT_KEYS = {"schema_version", "generated", "as_of", "user", "time_class", "rating", "peak", "games_reviewed",
                 "new_games_this_run", "top", "last_refresh_status", "status_detail"}
-TOP_KEYS = {"name", "occurrences", "games", "points_per_100", "trend", "arrow", "themes", "habit"}
+TOP_KEYS = {"name", "occurrences", "games", "points_per_100", "trend", "arrow", "themes", "habit", "practice", "practice_url"}
 
 
 def _stockfish():
@@ -170,3 +170,21 @@ def test_markdown_renders_links_bold_bullets_headings():
 def test_markdown_rejects_non_http_links():
     page = rf.markdown_to_html("[bad](javascript:alert(1)) and [ok](https://example.com)")
     assert "href=\"javascript" not in page and 'href="https://example.com"' in page
+
+
+def test_insights_top_has_a_ready_to_display_practice_string():
+    from chess_learning import patterns as P
+
+    def entry(key, name):
+        pr = P.practice_block(P.PRACTICE[key], "habit")
+        return ({"key": key, "name": name, "practice": pr, "trend": {"direction": "flat"}},
+                {"key": key, "name": name, "occurrences": 9, "games": 7, "points_per_100": 1.0, "arrow": "→",
+                 "trend": "flat", "chesscom_themes": pr["chesscom_themes"]})
+    (mt, mt_top), (fk, fk_top) = entry("missed_threat", "Missed opponent's threat"), entry("fork", "Fork")
+    pj = {"patterns": [mt, fk], "summary": {"top_repeated": [mt_top, fk_top]}, "totals": {"games": 5}}
+    top = rf.build_insights(pj, None, "rapid", 0, "ok", None)["top"]
+    assert all(set(t) == TOP_KEYS for t in top)
+    assert top[0]["themes"] == [] and top[0]["practice_url"] == "https://lichess.org/training/defensiveMove"
+    assert top[0]["practice"] == "lichess.org/training/defensiveMove (chess.com removed its Defense theme)"
+    assert top[1]["themes"] == ["Fork"] and top[1]["practice"] == "chess.com Puzzles → Custom → Fork"
+    assert top[1]["practice_url"] == "https://www.chess.com/puzzles/learning"
