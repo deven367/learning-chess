@@ -171,7 +171,7 @@ constraints = [
     { name = "torch", specifier = "==2.13.0+cu129", index = "https://download.pytorch.org/whl/cu129" },
     { name = "torch-c-dlpack-ext", specifier = "==0.1.5" },
     { name = "torchaudio", specifier = "==2.11.0+cu129", index = "https://download.pytorch.org/whl/cu129" },
-    { name = "torchcodec", specifier = "==0.16.0" },
+    { name = "torchcodec", specifier = "==0.16.0+cu129", index = "https://download.pytorch.org/whl/cu129" },
     { name = "torchvision", specifier = "==0.28.0+cu129", index = "https://download.pytorch.org/whl/cu129" },
     { name = "tqdm", specifier = "==4.70.0" },
     { name = "triton", specifier = "==3.7.1" },
@@ -1976,6 +1976,7 @@ dependencies = [
     { name = "huggingface-hub" },
     { name = "torch" },
     { name = "torchaudio" },
+    { name = "torchcodec" },
     { name = "torchvision" },
     { name = "transformers" },
     { name = "vllm" },
@@ -1987,6 +1988,7 @@ requires-dist = [
     { name = "huggingface-hub", specifier = "==1.27.0" },
     { name = "torch", specifier = "==2.13.0", index = "https://download.pytorch.org/whl/cu129" },
     { name = "torchaudio", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu129" },
+    { name = "torchcodec", specifier = "==0.16.0", index = "https://download.pytorch.org/whl/cu129" },
     { name = "torchvision", specifier = "==0.28.0", index = "https://download.pytorch.org/whl/cu129" },
     { name = "transformers", specifier = "==5.15.0" },
     { name = "vllm", specifier = "==0.27.1", index = "https://wheels.vllm.ai/0.27.1/cu129" },
@@ -2328,10 +2330,10 @@ wheels = [
 
 [[package]]
 name = "torchcodec"
-version = "0.16.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.16.0+cu129"
+source = { registry = "https://download.pytorch.org/whl/cu129" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/5b/2a15225d77fc2ef857bd290a98f1de99f0db03e104f93ce3af7bea704f4a/torchcodec-0.16.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5309c29e31b719f81dba75fcfa49a9ce6a38d069d7f570767466fe634783e7ba", size = 9471149, upload-time = "2026-08-13T11:56:11.499Z" },
+    { url = "https://download.pytorch.org/whl/cu129/torchcodec-0.16.0%2Bcu129-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1d103c30631a2c04b2acd1602a56af7762d41051700d2077c2b6a964dbcf7f2c", upload-time = "2026-08-13T12:00:14Z" },
 ]
 
 [[package]]

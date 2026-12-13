@@ -4,7 +4,7 @@
 #
 # Every CUDA wheel comes from a CUDA 12 index, so the env runs on driver 570 natively, with
 # no cuda-compat / LD_LIBRARY_PATH forward-compatibility libraries:
-#   * torch / torchvision / torchaudio: https://download.pytorch.org/whl/cu129
+#   * torch / torchvision / torchaudio / torchcodec: https://download.pytorch.org/whl/cu129
 #   * vllm:                             https://wheels.vllm.ai/0.27.1/cu129
 #   * NVIDIA runtime libs:              nvidia-*-cu12 12.9.x from PyPI (pulled by torch cu129)
 # Why cu129 and not cu128: the model pins torch 2.13.0 + vLLM 0.27.1, and neither has a cu128
@@ -29,6 +29,8 @@ dependencies = [
   "torch==2.13.0",
   "torchvision==0.28.0",
   "torchaudio==2.11.0",
+  # imported by vllm.multimodal (flamingo_generate imports it); PyPI build links libnvrtc.so.13
+  "torchcodec==0.16.0",
   "transformers==5.15.0",
   "chess==1.11.2",
   "huggingface-hub==1.27.0",
@@ -42,6 +44,7 @@ constraint-dependencies = [
   "torch==2.13.0+cu129",
   "torchvision==0.28.0+cu129",
   "torchaudio==2.11.0+cu129",
+  "torchcodec==0.16.0+cu129",
   "vllm==0.27.1+cu129",
   "cuda-toolkit<13",
   "cuda-bindings<13",
@@ -203,7 +206,6 @@ constraint-dependencies = [
   "tokenspeed-mla==0.1.8",
   "tokenspeed-triton==3.8.10.post20260721",
   "torch-c-dlpack-ext==0.1.5",
-  "torchcodec==0.16.0",
   "tqdm==4.70.0",
   "triton==3.7.1",
   "truststore==0.10.4",
@@ -240,4 +242,5 @@ explicit = true
 torch = { index = "pytorch-cu129" }
 torchvision = { index = "pytorch-cu129" }
 torchaudio = { index = "pytorch-cu129" }
+torchcodec = { index = "pytorch-cu129" }
 vllm = { index = "vllm-cu129" }

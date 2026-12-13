@@ -79,6 +79,27 @@ names = {d.metadata["Name"].lower(): d.version for d in md.distributions()}
 cu13 = sorted(n for n, v in names.items()
               if "cu13" in n or (n.startswith(("nvidia-cuda-runtime", "cuda-toolkit")) and v.startswith("13")))
 assert not cu13, f"CUDA 13 packages in the venv: {cu13}"
+# A package name need not say cu13 (PyPI torchcodec 0.16.0 links libnvrtc.so.13), so also
+# check what every shared library in the venv links against.
+import pathlib, re, sysconfig
+from elftools.elf.dynamic import DynamicSection
+from elftools.elf.elffile import ELFFile
+pat = re.compile(r"lib(cudart|nvrtc|cublas|cudnn|cusparse|cufft|curand|cusolver|nvJitLink|nccl|nvshmem|cupti)\w*\.so\.13")
+linked13 = set()
+for p in pathlib.Path(sysconfig.get_paths()["purelib"]).rglob("*.so*"):
+    try:
+        with p.open("rb") as f:
+            if f.read(4) != b"\x7fELF":
+                continue
+            f.seek(0)
+            for sec in ELFFile(f).iter_sections():
+                if isinstance(sec, DynamicSection):
+                    linked13 |= {f"{p.name} -> {t.needed}" for t in sec.iter_tags()
+                                 if t.entry.d_tag == "DT_NEEDED" and pat.search(t.needed)}
+    except Exception:  # unreadable or odd ELF: skip
+        continue
+assert not linked13, f"libraries linked against CUDA 13: {sorted(linked13)}"
+print("[setup] no CUDA 13 packages or CUDA-13-linked libraries in the venv")
 if ok:
     x = torch.ones(1024, 1024, device="cuda", dtype=torch.bfloat16)
     print("[setup]", torch.cuda.get_device_name(), "| bf16 matmul ok:", float((x @ x)[0, 0]) == 1024.0)

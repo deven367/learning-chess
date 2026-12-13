@@ -8,8 +8,9 @@ runner that loads the model once and explains many positions.
 
 | File | Purpose |
 |---|---|
-| `setup_lair.sh` | Idempotent install of the README commands into `/data/user/demistry/models/queen_pawn-8`, sha256/size checks against `release.json`, and the CUDA forward-compat libs |
-| `qpython.sh` | Runs the model venv's python with the forward-compat libs on `LD_LIBRARY_PATH` |
+| `pyproject.toml`, `uv.lock` | The Python env (uv project `queen-runtime`): CUDA 12 wheels only, for lair's driver 570 |
+| `setup_lair.sh` | Idempotent install: `uv sync` of that env, model download into `/data/user/demistry/models/queen_pawn-8`, sha256/size checks against `release.json`, GPU smoke test |
+| `qpython.sh` | Runs `queen/.venv/bin/python` (override with `QUEEN_VENV`) |
 | `batch_explain.py` | Batch runner (JSONL in, JSONL out, resumable) |
 | `explain.sbatch` | `sbatch` wrapper for `batch_explain.py` |
 | `sample_positions.jsonl` | 8 test positions: openings, tactics, endgames, both colours, one with history |
@@ -28,20 +29,51 @@ srun -A cogneuroai -p general --gres=gpu:L40S:1 --cpus-per-task=8 --mem=64G --ti
   zsh -c 'queen/setup_lair.sh' > work/logs/setup_lair.log 2>&1
 ```
 
-The script refuses to run on the login node. It creates the venv (Python 3.12.12),
-downloads the model (about 8.4 GiB), verifies the 30 files listed in `release.json`, and
-syncs the pinned environment (torch 2.13.0+cu130, vLLM 0.27.1, transformers 5.15.0).
-Then it runs a BF16 matmul on the GPU as a smoke test. A rerun skips each step that is
-already done. The model directory plus its venv take about 16 GB.
+The script refuses to run on the login node. It runs `uv sync --project queen --frozen`,
+which builds `queen/.venv` (Python 3.12.12) from `queen/uv.lock`, downloads the model
+(about 8.4 GiB), verifies the 30 files listed in `release.json`, and runs a BF16 matmul on
+the GPU as a smoke test. A rerun skips each step that is already done.
 
-**Driver workaround.** The cu130 wheels need NVIDIA driver 580 or newer. Every lair GPU
-node, both L40S and H100, runs driver 570.195.03, which reports CUDA 12.8. On that
-driver, `torch.cuda.is_available()` returns False ("driver too old"). The script
-therefore unpacks NVIDIA's `cuda-compat-13-0` (580.95.05) package into
-`$MODEL_DIR/cuda-compat`, without root. That package is CUDA forward compatibility: a
-newer user-space `libcuda` that datacenter GPUs can use on an older kernel driver. Always
-launch through `queen/qpython.sh`, which adds that directory to `LD_LIBRARY_PATH`. If you
-call `.venv/bin/python` directly, CUDA will be unavailable.
+## CUDA 12.8 on lair
+
+Every lair GPU node, both L40S and H100, runs NVIDIA driver 570.195.03, which supports
+CUDA 12.8 at most. CUDA 13 wheels need driver 580 or newer, and on driver 570
+`torch.cuda.is_available()` returns False for them. **Never install cu13x wheels here.**
+
+The model card pins torch 2.13.0, vLLM 0.27.1 and transformers 5.15.0, built for CUDA 13.
+`queen/pyproject.toml` keeps those versions but takes the CUDA 12 builds:
+
+| Package | Version | Source |
+|---|---|---|
+| torch / torchvision / torchaudio / torchcodec | 2.13.0 / 0.28.0 / 2.11.0 / 0.16.0, `+cu129` | `https://download.pytorch.org/whl/cu129` |
+| vllm | 0.27.1+cu129 | `https://wheels.vllm.ai/0.27.1/cu129` |
+| NVIDIA libs | `nvidia-*-cu12` 12.9.x | PyPI, pulled in by torch cu129 |
+| everything else | the model's `requirements-inference.txt` pins | PyPI, as `constraint-dependencies` |
+
+There is no cu128 build of torch 2.13.0 (the cu128 index stops at torch 2.11.0) or of
+vLLM 0.27.1 (it ships a default cu130 wheel and a `+cu129` variant). A CUDA 12.9 runtime
+runs on a 12.8 driver under CUDA minor-version compatibility, and the wheels carry native
+code for sm_89 (L40S) and sm_90 (H100). The pyproject pins the `+cu129` local versions,
+caps `cuda-toolkit`, `cuda-bindings`, `cuda-python` and the unsuffixed `nvidia-*` runtime
+packages below 13, and forbids every `nvidia-*-cu13` package, so a `uv lock --upgrade`
+fails instead of pulling CUDA 13. torchcodec matters too: its PyPI wheel links
+`libnvrtc.so.13` even though its name says nothing about CUDA, and vLLM imports it, so
+`setup_lair.sh` also checks every shared library in the venv for CUDA 13 links. `nvidia-cuda-nvdisasm` (a disassembler binary that
+CuTe-DSL requires, published only as 13.x) is dropped with an override.
+
+No forward-compatibility libraries are needed. The old `cuda-compat` directory and the
+model-dir `.venv` from the first install are no longer used.
+
+To check an env:
+
+```bash
+srun -A cogneuroai -p general --gres=gpu:L40S:1 --time=00:10:00 zsh -c \
+  'queen/qpython.sh -c "import torch; print(torch.version.cuda, torch.cuda.is_available())"'
+uv pip list --project queen | grep -i cu13    # must print nothing
+```
+
+The first line must print `12.9 True`. If a dependency change needs a new lock, run
+`uv lock --project queen` and confirm the second command still prints nothing.
 
 ## Single position (upstream `infer.py`)
 
@@ -119,8 +151,8 @@ FEN, because a list without `/` makes the bundled code read it as UCI plies.
 
 ## Measured on lair
 
-All runs used one NVIDIA L40S 48 GB on lair-g2 with driver 570.195.03 and
-cuda-compat 13.0, BF16, temperature 0.6 and 2048 max tokens. Measured on 2026-12-12.
+All runs used one NVIDIA L40S 48 GB on lair-g2 with driver 570.195.03 and the
+original cu130 env through cuda-compat 13.0 (since replaced; see CUDA 12.8 on lair), BF16, temperature 0.6 and 2048 max tokens. Measured on 2026-12-12.
 
 | Run | Positions | Model load | Generate | Throughput | Job wall-clock |
 |---|---|---|---|---|---|
@@ -144,8 +176,8 @@ cuda-compat 13.0, BF16, temperature 0.6 and 2048 max tokens. Measured on 2026-12
 ## Caveats
 
 - **The driver is older than the model card asks for.** The card requires a
-  CUDA-13-compatible driver, and lair has 570 (CUDA 12.8). Everything here runs through
-  the cuda-compat forward-compatibility libs described under Install.
+  CUDA-13-compatible driver, and lair has 570 (CUDA 12.8). This setup runs the same
+  library versions built for CUDA 12.9 instead; see CUDA 12.8 on lair.
 - The model card validates only the H100 80GB. The L40S 48GB results above are this
   setup's own check.
 - Sampled text is not bit-reproducible across hardware, library versions or batch
