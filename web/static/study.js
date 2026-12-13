@@ -12,7 +12,8 @@ export const MASTERY_CLEAN_STREAK = 2;
 export const MASTERY_MIN_GAP_MS = 20 * HOUR;
 /** Cards per trainer session. */
 export const SESSION_SIZE = 10;
-/** A card graded Again comes back in the same session once, with at least this many other cards in between. */
+/** A card graded Again by Next puzzle comes back in the same session once, with at least this many other cards in
+    between. (Pressing Again itself retries the card immediately instead, and it is not re-queued.) */
 export const AGAIN_REQUEUE_GAP = 5;
 /** ...and outside the session it is due again after this long. */
 export const AGAIN_WAIT_MS = 10 * 60e3;
@@ -254,14 +255,14 @@ export function buildSession({ positions, cards, now, size = SESSION_SIZE, inclu
   const queue = interleave(chosen).map((p) => p.id);
   if (first) queue.unshift(first);
   return { v: 1, sig, created: now, queue, i: 0, results: {}, requeued: [], skipped: [], elsewhere: [],
-           carry: [...ex], done: queue.length === 0, finishedAt: queue.length ? null : now, retry: false, pinned: first };
+           carry: [...ex], done: queue.length === 0, finishedAt: queue.length ? null : now, retry: false, pinned: first, retrying: null };
 }
 
 /** A session over the cards missed in `prev` (explicit user request, so due dates are ignored). */
 export function retrySession(prev, now) {
   const ids = [...new Set(prev.queue.filter((id) => { const r = prev.results[id]; return r && (r.first === "missed" || r.last === "missed"); }))];
   return { v: 1, sig: prev.sig, created: now, queue: ids, i: 0, results: {}, requeued: [], skipped: [], elsewhere: [],
-           carry: prev.carry || [], done: ids.length === 0, finishedAt: ids.length ? null : now, retry: true, pinned: null };
+           carry: prev.carry || [], done: ids.length === 0, finishedAt: ids.length ? null : now, retry: true, pinned: null, retrying: null };
 }
 
 /**
@@ -293,21 +294,62 @@ function requeue(sess, id) {
   sess.requeued.push(id);
 }
 
+/** The retry in progress for the card on screen (set by commitRetry, cleared when the session moves on), or null. */
+export function retrying(sess, id = sess.queue[sess.i]) {
+  const r = sess.retrying;
+  return r && r.i === sess.i && r.id === id && sess.queue[sess.i] === id && !sess.done ? r : null;
+}
+
 /**
  * Record a grade for the card on screen. Returns { event, card, mastered } (the caller stores the event) or null if
  * `id` is not the current card - so a second press of a grade key, or a stale screen, records nothing.
+ * After an immediate retry (commitRetry) the grade is an explicit upgrade: its attempts include the tries before the
+ * retry, so it is never a clean first-try solve (no mastery credit), and the card is not re-queued.
  */
 export function commitGrade(sess, id, r, { now, dev, eid, card }) {
   if (sess.done || sess.queue[sess.i] !== id) return null;
-  const event = makeEvent({ id, kind: "grade", grade: r.grade, attempts: r.attempts, hints: r.hints, ok: r.ok, ts: now, dev, eid });
+  const rt = retrying(sess, id);
+  const attempts = rt ? rt.attempts + Math.max(1, r.attempts) : r.attempts;
+  const event = makeEvent({ id, kind: "grade", grade: r.grade, attempts, hints: r.hints, ok: r.ok, ts: now, dev, eid });
   const after = applyEvent(card, event);
   const mastered = after.mastered && !(card && card.mastered);
   const outcome = outcomeOf(r), prev = sess.results[id];
   sess.results[id] = prev ? { ...prev, last: outcome, mastered: prev.mastered || mastered }
                           : { first: outcome, last: outcome, grade: r.grade, mastered };
   sess.i++;
-  if (r.grade === 1) requeue(sess, id);
+  sess.retrying = null;
+  if (r.grade === 1 && !rt) requeue(sess, id);
   return { event, card: after, mastered };
+}
+
+/**
+ * Again, pressed explicitly: record one Again grade and keep the SAME card current for an immediate retry (the
+ * session does not advance, and the card is not re-queued later in the session - it was just retried).
+ * Returns { event, card, mastered } on the first press for this visit; { event: null } when a retry is already in
+ * progress (pressing Again again only retries again: at most one Again event per card per visit); null if `id` is
+ * not the current card.
+ */
+export function commitRetry(sess, id, r, { now, dev, eid, card }) {
+  if (sess.done || sess.queue[sess.i] !== id) return null;
+  const rt = retrying(sess, id);
+  if (rt) { rt.n++; return { event: null, card, mastered: false }; }
+  const event = makeEvent({ id, kind: "grade", grade: 1, attempts: r.attempts, hints: r.hints, ok: r.ok, ts: now, dev, eid });
+  const after = applyEvent(card, event);
+  const prev = sess.results[id];
+  sess.results[id] = prev ? { ...prev, last: "missed", retried: true }
+                          : { first: "missed", last: "missed", grade: 1, mastered: false, retried: true };
+  sess.retrying = { id, i: sess.i, attempts: Math.max(1, r.attempts), n: 1 };
+  return { event, card: after, mastered: false };
+}
+
+/** Leave the card being retried without another grade (the Again already counts). False unless a retry of `id` is
+    in progress. The retry's own outcome is kept as the card's last result (its first stays "missed"). */
+export function commitPass(sess, id, r = null) {
+  if (!retrying(sess, id)) return false;
+  sess.results[id] = { ...sess.results[id], last: r ? outcomeOf({ ...r, grade: 1 }) : "missed" };
+  sess.i++;
+  sess.retrying = null;
+  return true;
 }
 
 /** Skip the current card: no event, and it is gone for the rest of the session. False if `id` is not current. */
@@ -317,18 +359,20 @@ export function commitSkip(sess, id) {
   else sess.results[id].last = "skipped";
   if (!sess.skipped.includes(id)) sess.skipped.push(id);
   sess.i++;
+  sess.retrying = null;
   for (let j = sess.queue.length - 1; j >= sess.i; j--) if (sess.queue[j] === id) sess.queue.splice(j, 1);
   return true;
 }
 
 /** End-of-session numbers, one per card (its first showing counts). */
 export function sessionSummary(sess) {
-  const s = { clean: 0, hints: 0, missed: 0, skipped: 0, learnt: 0, mastered: 0, elsewhere: sess.elsewhere.length, cards: 0, retried: 0 };
+  const s = { clean: 0, hints: 0, missed: 0, skipped: 0, learnt: 0, mastered: 0, elsewhere: sess.elsewhere.length, cards: 0, retried: 0, retriedNow: 0 };
   for (const r of Object.values(sess.results)) {
     s.cards++;
     if (["clean", "hints", "missed", "skipped", "learnt"].includes(r.first)) s[r.first]++; // learnt: revealed, then marked learnt
     if (r.mastered) s.mastered++;
     if (r.first === "missed" && r.last !== "missed" && r.last !== "skipped") s.retried++;
+    if (r.retried) s.retriedNow++; // Again pressed: retried on the spot (still counted as missed)
   }
   s.misses = Object.values(sess.results).filter((r) => r.first === "missed" || r.last === "missed").length;
   return s;

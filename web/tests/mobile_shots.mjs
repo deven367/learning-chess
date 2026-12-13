@@ -6,7 +6,8 @@
 //   node web/tests/mobile_shots.mjs http://127.0.0.1:8794/ web/tests/shots              # phone checks + desktop "after"
 //   node web/tests/mobile_shots.mjs http://127.0.0.1:8794/ web/tests/shots --desktop before   # desktop baseline only
 // Desktop shots (1400×1000) are compared pixel by pixel with desktop-before-*.png when those exist.
-// Nothing is graded, so the progress store is left as it was. Exits non-zero if a check fails.
+// Nothing is graded until the desktop "after" shots are taken; the last section (Again -> retry the same puzzle, in a
+// fresh phone profile) records one Again event, so point --progress at a scratch file. Exits non-zero if a check fails.
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -202,6 +203,56 @@ async function overflowAll(P, px, v) {
     const bad = await P.eval(OVERFLOW);
     check(!bad.length, `no horizontal overflow @${px}px: ${name}${bad.length ? " — " + bad.join(" | ") : ""}`);
   }
+}
+
+// Again (tap 1 · Again — retry now): the same puzzle comes back at once, at its start position, same card number, one
+// event; Again again records nothing; solve it then Next puzzle moves to a different card and records nothing more.
+async function retryChecks() {
+  log("phone portrait 412×915: Again retries the same puzzle:");
+  const R = await launch("phone-retry");
+  await R.phone(); await R.dark(false);
+  const shots = [];
+  const EV = `return (JSON.parse(localStorage.getItem("cl.log") || '{"events":[]}').events || []).length;`;
+  const cur = () => R.eval(`${CUR} const s = JSON.parse(localStorage.getItem("cl.session")); return { id, i: s.i, best: d.best_uci, n: (document.querySelector(".sess-n")?.textContent || "").match(/Card \\d+ \\/ \\d+/)?.[0] };`);
+  const atStart = () => R.eval(`${CUR} ${BOARD} return same(d.fen) && input && !document.querySelector(".card.answer");`);
+  await R.go(BASE + "#/train");
+  await R.until(READY.train[1]);
+  const c = await cur(), n0 = await R.eval(EV);
+  await tapSel(R, "[data-a=reveal]");
+  await R.until(`document.querySelector(".grades .again")`);
+  const lbl = await R.eval(`return document.querySelector(".grades .again").textContent.replace(/\\s+/g, " ").trim();`);
+  check(/1 · Again — retry now/.test(lbl), `button 1 reads "${lbl}"`);
+  await tapSel(R, ".grades .again");
+  await R.until(`document.querySelector(".retry-banner") && document.querySelector(".panel .prompt")`);
+  await sleep(300);
+  let r = await cur();
+  check(r.id === c.id && r.i === c.i && r.n === c.n && (await atStart()) && (await R.eval(EV)) === n0 + 1,
+    `phone: Again -> same position ${r.id === c.id}, start position + input ${await atStart()}, counter "${r.n}" (was "${c.n}"), events ${n0} -> ${await R.eval(EV)}`);
+  // the panel banner sits below the board on a phone; the "↻ retry" tag next to "Card n / 10" is in view above it
+  check(!!(await R.eval(`return document.querySelector(".retry-banner")?.textContent;`)) && (await R.eval(inView(".sess-n .retry-tag"))) === true,
+    `phone: retry banner in the panel + "${(await R.eval(`return document.querySelector(".sess-n").textContent;`)).replace(/\s+/g, " ").trim()}" in view above the board`);
+  await R.eval(`window.scrollTo(0, 0); return true;`);
+  shots.push(await R.shot("m14-phone-retry-banner.png"));
+  await R.eval(`document.querySelector(".retry-banner").scrollIntoView({ block: "center" }); return true;`);
+  shots.push(await R.shot("m14b-phone-retry-banner-panel.png"));
+  await tapSel(R, "[data-a=reveal]");
+  await R.until(`document.querySelector(".grades .again")`);
+  await tapSel(R, ".grades .again"); // Again again: retries again, records nothing
+  await R.until(`document.querySelector(".retry-banner") && document.querySelector(".panel .prompt")`);
+  await sleep(300);
+  r = await cur();
+  check(r.id === c.id && r.i === c.i && (await atStart()) && (await R.eval(EV)) === n0 + 1, `phone: Again again -> same position, events unchanged (${await R.eval(EV)})`);
+  await drag(R, c.best);
+  await sleep(400);
+  await R.until(`document.querySelector("[data-a=go]")`);
+  log("  retry answer:", await R.eval(`return document.querySelector(".next-row").textContent.replace(/\\s+/g, " ").trim();`));
+  await tapSel(R, "[data-a=go]");
+  await R.until(`document.querySelector(".panel .prompt") && !document.querySelector(".retry-banner")`);
+  await sleep(300);
+  r = await cur();
+  check(r.id !== c.id && r.i === c.i + 1 && (await R.eval(EV)) === n0 + 1, `phone: solve then Next -> different card ${r.id !== c.id} (i ${c.i} -> ${r.i}), events unchanged (${await R.eval(EV)})`);
+  R.close();
+  return shots;
 }
 
 async function main() {
@@ -437,6 +488,7 @@ async function main() {
   P.close();
 
   shots.push(...(await desktopShots("after")));
+  shots.push(...(await retryChecks()));
   await sleep(500);
   log("screenshots:\n" + shots.map((s) => "  " + s).join("\n"));
   if (failures.length) throw new Error(`${failures.length} check(s) failed: ${failures.join("; ")}`);
