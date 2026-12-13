@@ -114,6 +114,29 @@ async function squares(b, uci) { // viewport centres of the from / to squares of
     return { best: d.best_uci, from: at(${uci ? JSON.stringify(uci) : "d.best_uci"}.slice(0, 2)), to: at(${uci ? JSON.stringify(uci) : "d.best_uci"}.slice(2, 4)) };`);
 }
 
+// the board on screen (after CUR): pieces by square, last-move highlight squares, stepper label, input on/off;
+// same(fen): its piece placement equals the FEN's; S: study.js (for applyUci)
+const BOARD = `const sv = document.querySelector("svg.board"), F = "abcdefgh", W = d.color === "white";
+  const sqOf = (x, y) => { const c = Math.round(x / 100), r = Math.round(y / 100); return W ? F[c] + (8 - r) : F[7 - c] + (r + 1); };
+  const pieces = {}; for (const u of sv.querySelectorAll("use[data-sq]")) pieces[u.dataset.sq] = u.getAttribute("href").slice(4);
+  const hl = [...sv.querySelectorAll("rect.hl")].map((r) => sqOf(+r.getAttribute("x"), +r.getAttribute("y")));
+  const parse = (fen) => { const o = {}; fen.split(" ")[0].split("/").forEach((row, i) => { let f = 0;
+    for (const ch of row) { if (/\\d/.test(ch)) f += +ch; else { o[F[f] + (8 - i)] = (ch === ch.toUpperCase() ? "w" : "b") + ch.toUpperCase(); f++; } } }); return o; };
+  const same = (fen) => { const o = parse(fen); return Object.keys(o).length === Object.keys(pieces).length && Object.entries(o).every(([k, v]) => pieces[k] === v); };
+  const step = document.querySelector(".stepinfo").textContent, input = sv.classList.contains("input");
+  const S = await import(new URL("study.js", location.href).href);`;
+async function drag(b, uci) { // a finger drags the move's piece from its square to the target square
+  const sq = await squares(b, uci), steps = [["touchStart", ...sq.from]];
+  for (let k = 1; k <= 12; k++) steps.push(["touchMove", sq.from[0] + ((sq.to[0] - sq.from[0]) * k) / 12, sq.from[1] + ((sq.to[1] - sq.from[1]) * k) / 12]);
+  steps.push(["touchEnd", ...sq.to]);
+  await b.touch(steps);
+}
+async function tapSel(b, sel) { // scroll an element into view and tap its centre
+  const c = await b.eval(`const e = document.querySelector(${JSON.stringify(sel)}); e.scrollIntoView({ block: "center" });
+    const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2];`);
+  await sleep(150); await b.tap(...c);
+}
+
 // every element wider than the viewport, or a scroll box that scrolls sideways (they hide page overflow from scrollWidth)
 const OVERFLOW = `const W = innerWidth, de = document.documentElement, bad = [];
   if (de.scrollWidth > W) bad.push("document " + de.scrollWidth + ">" + W);
@@ -275,6 +298,11 @@ async function main() {
   const dragRes = await P.eval(`const b = document.querySelector(".card.answer .banner"); return b ? b.textContent : null;`);
   check(mid.ghost && mid.y === y0 && mid.scale === 1, `drag: piece follows the finger, page does not scroll or zoom (scrollY ${y0}→${mid.y}, scale ${mid.scale})`);
   check(!!dragRes && /Correct/.test(dragRes), `drag move ${sq.best} entered: ${dragRes}`);
+  const bc = await P.eval(`${CUR} ${BOARD} const to = d.best_uci.slice(2, 4), from = d.best_uci.slice(0, 2);
+    return { pv: same(d.pv_fens[0]), pre: same(d.fen), to: pieces[to], mover: parse(d.fen)[from], hl: hl.includes(from) && hl.includes(to), step,
+      reply: !d.pv_uci[1] || !!sv.querySelector("polygon.arrow.next") };`);
+  check(bc.pv && !bc.pre && bc.to === bc.mover && bc.hl && bc.reply && bc.step.startsWith("Your move: "),
+    `correct move shown on the board: placement = pv_fens[0] ${bc.pv}, ${bc.mover} on the target square (${bc.to}), last-move highlight ${bc.hl}, reply arrow ${bc.reply}, label "${bc.step}"`);
   const ac = await P.eval(`const g = [...document.querySelectorAll(".grades button")].map((b) => b.getBoundingClientRect());
     const rows = new Set(g.map((r) => Math.round(r.top))).size, card = document.querySelector(".grades").getBoundingClientRect();
     return { rows, fit: g.every((r) => r.right <= card.right + .5 && r.left >= card.left - .5), h: Math.min(...g.map((r) => r.height)) };`);
@@ -286,6 +314,12 @@ async function main() {
   shots.push(await P.shot("m05-trainer-after-answer.png"));
   await P.eval(`const c = document.querySelector(".card.answer"); window.scrollTo(0, c.getBoundingClientRect().top + scrollY - 70); return true;`);
   shots.push(await P.shot("m06-trainer-answer-card.png"));
+  await tapSel(P, "[data-a=prev]");
+  const bp = await P.eval(`${CUR} ${BOARD} return { step, pre: same(d.fen), best: !!sv.querySelector("polygon.arrow.best"), played: !!sv.querySelector("polygon.arrow.played") };`);
+  check(bp.step === "Before your move" && bp.pre && bp.best && bp.played, `◀ after a correct move: "${bp.step}", start position ${bp.pre}, green/red arrows ${bp.best}/${bp.played}`);
+  await tapSel(P, "[data-a=next]"); await tapSel(P, "[data-a=next]");
+  const bn = await P.eval(`${CUR} ${BOARD} return { step, n: d.pv_uci.length, ok: d.pv_fens.length < 2 || same(d.pv_fens[1]), hl: d.pv_fens.length < 2 || hl.includes(d.pv_uci[1].slice(2, 4)) };`);
+  check((bn.n < 2 || bn.step === `Stockfish line 2/${bn.n}`) && bn.ok && bn.hl, `▶ ▶ steps the Stockfish line: "${bn.step}", placement = pv_fens[1] ${bn.ok}, highlight ${bn.hl}`);
 
   // tap-tap on the same card (the session keeps it: nothing was graded)
   await P.reload();
@@ -300,6 +334,37 @@ async function main() {
   check(sel && !!tapRes && /Correct/.test(tapRes), `tap-tap move ${sq.best} entered (selected after first tap: ${sel}): ${tapRes}`);
   // after the answer the board no longer captures touches: a swipe that starts on it can scroll the page
   check((await P.eval(`return getComputedStyle(document.querySelector("svg.board")).touchAction;`)) !== "none", `board releases touch-action after the answer`);
+
+  // a wrong first try: shown played for a moment, then the board resets; the second wrong move is shown after the reveal
+  await P.reload();
+  await P.until(READY.train[1]);
+  await sleep(300);
+  const [w1, w2] = await P.eval(`${CUR} const ok = Object.keys(d.legal).filter((u) => u !== d.best_uci && u !== d.played_uci);
+    const a = ok[0], b = ok.find((u) => u.slice(0, 2) !== a.slice(0, 2)) || ok[1]; return [a, b];`);
+  await drag(P, w1);
+  const f1 = await P.eval(`${CUR} ${BOARD} return { applied: same(S.applyUci(d.fen, ${JSON.stringify(w1)})), hl: hl.includes(${JSON.stringify(w1.slice(2, 4))}), input,
+    banner: document.querySelector(".panel .banner")?.textContent || "" };`);
+  check(f1.applied && f1.hl && !f1.input && /Not quite/.test(f1.banner), `wrong first try ${w1} shown applied (${f1.applied}, highlight ${f1.hl}, input off ${!f1.input}): "${f1.banner.slice(0, 30)}"`);
+  await sleep(750);
+  const f2 = await P.eval(`${CUR} ${BOARD} return { pre: same(d.fen), input, faint: !!sv.querySelector("polygon.arrow.wrong") };`);
+  check(f2.pre && f2.input && f2.faint, `…then resets to the start position (${f2.pre}), input back on (${f2.input}), faint marker of the try (${f2.faint})`);
+  await drag(P, w2);
+  await sleep(400);
+  const f3 = await P.eval(`${CUR} ${BOARD} return { applied: same(S.applyUci(d.fen, ${JSON.stringify(w2)})), from: hl.includes(${JSON.stringify(w2.slice(0, 2))}), to: hl.includes(${JSON.stringify(w2.slice(2, 4))}), step,
+    san: d.legal[${JSON.stringify(w2)}], banner: document.querySelector(".card.answer .banner")?.textContent || "" };`);
+  check(f3.applied && f3.from && f3.to && f3.step === `Your move: ${f3.san}` && /✗/.test(f3.banner),
+    `second wrong move ${w2} shown on the board after the reveal (placement ${f3.applied}, highlight ${f3.from && f3.to}, label "${f3.step}"): "${f3.banner.slice(0, 40)}"`);
+  await P.eval(`window.scrollTo(0, 0); return true;`);
+  shots.push(await P.shot("m06b-trainer-after-wrong-move.png"));
+  await tapSel(P, "[data-a=prev]");
+  const g1 = await P.eval(`${CUR} ${BOARD} return { step, pre: same(d.fen), you: !!sv.querySelector("polygon.arrow.you") || ${JSON.stringify(w2)} === d.played_uci };`);
+  check(g1.step === "Before your move" && g1.pre && g1.you, `◀ from your move: "${g1.step}", start position ${g1.pre}, blue "your try" arrow ${g1.you}`);
+  await tapSel(P, "[data-a=next]");
+  const g2 = await P.eval(`${CUR} ${BOARD} return { step, n: d.pv_uci.length, pv: same(d.pv_fens[0]) };`);
+  check(g2.step === `Stockfish line 1/${g2.n}` && g2.pv, `▶ from before: "${g2.step}", placement = pv_fens[0] ${g2.pv}`);
+  await tapSel(P, "[data-a=prev]"); await tapSel(P, "[data-a=prev]");
+  const g3 = await P.eval(`${CUR} ${BOARD} return { step, applied: same(S.applyUci(d.fen, ${JSON.stringify(w2)})) };`);
+  check(g3.step.startsWith("Your move: ") && g3.applied, `◀ ◀ back to your move: "${g3.step}" (${g3.applied})`);
 
   // positions, games, game viewer, position
   await P.go(BASE + "#/positions");
