@@ -240,7 +240,7 @@ td.num { white-space: nowrap; }
 }
 
 /* progressive hints + concise answer card */
-.hints { margin-top: .8rem; padding: .65rem .8rem; border: 1px dashed var(--axis); border-radius: 8px; background: var(--surface-2); }
+div.hints { margin-top: .8rem; padding: .65rem .8rem; border: 1px dashed var(--axis); border-radius: 8px; background: var(--surface-2); }
 .hints-head { display: flex; align-items: center; gap: .6rem; }
 .hints .dots { display: inline-flex; gap: 4px; }
 .hints .dots i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--axis); display: inline-block; }
