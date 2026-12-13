@@ -99,6 +99,12 @@ async function play(b, uci) { // click-to-move on the SVG board
   await b.click(...pts[0]); await b.click(...pts[1]); await sleep(250);
 }
 const current = (b) => b.eval(`${CUR} return { id, best: d.best_uci, played: d.played_uci, i: s.i, n: s.queue.length };`);
+// the board on screen shows the card's start position (piece placement = d.fen) and takes input
+const atStart = (b) => b.eval(`${CUR} const sv = document.querySelector("svg.board"), F = "abcdefgh";
+  const pieces = {}; for (const u of sv.querySelectorAll("use[data-sq]")) pieces[u.dataset.sq] = u.getAttribute("href").slice(4);
+  const want = {}; d.fen.split(" ")[0].split("/").forEach((row, i) => { let f = 0;
+    for (const ch of row) { if (/\\d/.test(ch)) f += +ch; else { want[F[f] + (8 - i)] = (ch === ch.toUpperCase() ? "w" : "b") + ch.toUpperCase(); f++; } } });
+  return Object.keys(want).length === Object.keys(pieces).length && Object.entries(want).every(([k, v]) => pieces[k] === v) && sv.classList.contains("input");`);
 const text = (b, sel) => b.eval(`const e = document.querySelector(${JSON.stringify(sel)}); return e ? e.textContent.replace(/\\s+/g, " ").trim() : null;`);
 
 async function main() {
@@ -152,22 +158,71 @@ async function main() {
     check(now.i === cur.i + 1 && now.id !== cur.id && (await A.eval(`return ${EVENTS};`)) === n0,
       `card graded in another tab is not graded again here (i ${cur.i} -> ${now.i}, events ${n0} -> ${await A.eval(`return ${EVENTS};`)})`);
   }
+  // Again retries the same puzzle at once: one Again event, same card / counter, board back at the start
+  let retried;
+  {
+    const counter = async () => ((await text(A, ".sess-n")) || "").match(/Card \d+ \/ \d+/)?.[0];
+    const c = await current(A), n0 = await A.eval(`return ${EVENTS};`), at0 = await counter();
+    retried = c.id;
+    await A.key(" "); await A.key("1");
+    await A.until(`document.querySelector(".retry-banner") && document.querySelector(".panel .prompt")`);
+    let r = await current(A);
+    check(r.id === c.id && r.i === c.i && (await counter()) === at0 && /↻ retry/.test(await text(A, ".sess-n")) && (await A.eval(`return ${EVENTS};`)) === n0 + 1 && (await atStart(A)),
+      `desktop: Again -> same position ${r.id === c.id}, at start ${await atStart(A)}, counter "${await text(A, ".sess-n")}" (was "${at0}"), events ${n0} -> ${await A.eval(`return ${EVENTS};`)}`);
+    log("  retry banner:", await text(A, ".retry-banner"));
+    shots.push(await A.shot("13-desktop-retry-banner.png"));
+    await A.key(" ");
+    log("  retry answer card:", await text(A, ".next-row"), "|", await text(A, ".grades .again"));
+    await A.key("1"); // Again again: retries again, records nothing
+    await A.until(`document.querySelector(".retry-banner") && document.querySelector(".panel .prompt")`);
+    r = await current(A);
+    check(r.id === c.id && r.i === c.i && (await A.eval(`return ${EVENTS};`)) === n0 + 1 && (await atStart(A)), `desktop: Again again -> same position, events unchanged (${await A.eval(`return ${EVENTS};`)})`);
+    await A.eval(`location.reload(); return true;`); await sleep(500); // reload mid-retry resumes the retry, no new event
+    await A.until(`document.querySelector(".retry-banner") && document.querySelector(".panel .prompt")`);
+    r = await current(A);
+    check(r.id === c.id && r.i === c.i && (await A.eval(`return ${EVENTS};`)) === n0 + 1, `desktop: reload mid-retry -> same card ${r.id === c.id}, index ${r.i}, events ${await A.eval(`return ${EVENTS};`)}`);
+    await play(A, c.best);
+    log("  retry solved:", await text(A, ".card.answer .banner"), "|", await text(A, ".next-row .small"));
+    await A.key("Enter"); await A.key("Enter");
+    await A.until(`document.querySelector(".panel .prompt")`);
+    r = await current(A);
+    check(r.id !== c.id && r.i === c.i + 1 && (await A.eval(`return ${EVENTS};`)) === n0 + 1 && !(await A.eval(`return !!document.querySelector(".retry-banner");`)),
+      `desktop: solve then Next -> different card ${r.id !== c.id} (i ${c.i} -> ${r.i}), events unchanged ${await A.eval(`return ${EVENTS};`)}`);
+    const q = await A.eval(`return JSON.parse(localStorage.getItem("cl.session")).queue;`);
+    check(q.filter((x) => x === c.id).length === 1, "desktop: a retried card is not re-queued in the session");
+  }
   const missed = (await current(A)).id; await A.key(" "); await A.key("Enter");
   for (let k = 0; k < 20; k++) {
     if (await A.eval(`return !!document.querySelector(".summary, .slot h2");`)) break;
     await A.until(`document.querySelector(".panel .prompt")`);
     const c = await current(A);
     if (c.id === missed) log("  re-queued miss shown again at", c.i, "of", c.n);
+    if (c.id === retried) check(false, "retried card came back in the same session");
     await play(A, c.best); await A.key("Enter");
     await sleep(200);
   }
   await A.until(`document.querySelector(".summary")`);
-  log("  summary:", await text(A, ".summary .stats"), "|", await text(A, ".summary .boardbar"));
+  log("  summary:", await text(A, ".summary .stats"), "|", await text(A, ".retried-note"), "|", await text(A, ".summary .boardbar"));
+  check(/retried on the spot/.test((await text(A, ".retried-note")) || "") && /Retry misses \(2\)/.test(await text(A, ".summary .boardbar")),
+    "summary: the retried card is a miss (retried note) and in Retry misses");
   shots.push(await A.shot("04-session-summary.png"));
   await A.go(BASE + "#/");
   await A.until(`document.querySelector(".kpi.study")`);
   log("  dashboard A:", await text(A, ".kpi.study"));
   shots.push(await A.shot("05-dashboard-A.png"));
+  { // standalone /pos: Again saves once, then puts the position back for another try; Again again records nothing
+    await A.go(BASE + `#/pos/${encodeURIComponent(skipped)}`);
+    await A.until(`document.querySelector(".panel .prompt")`);
+    const n0 = await A.eval(`return ${EVENTS};`);
+    await A.key(" "); await A.key("1");
+    await A.until(`document.querySelector(".retry-banner")`);
+    const n1 = await A.eval(`return ${EVENTS};`);
+    await A.key(" ");
+    await A.until(`document.querySelector(".saved")`);
+    await A.key("1");
+    await A.until(`document.querySelector(".retry-banner")`);
+    check(n1 === n0 + 1 && (await A.eval(`return ${EVENTS};`)) === n1, `/pos: Again saves once and resets (events ${n0} -> ${n1} -> ${await A.eval(`return ${EVENTS};`)})`);
+  }
 
   log("device B (e.g. the desktop, separate browser profile):");
   const B = await launch("B");
