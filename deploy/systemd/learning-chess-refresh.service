@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh chess insights (fetch new games, review them, recurring patterns, publish)
+Documentation=file://%h/projects/chess-learning/README.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/chess-learning
+ExecStart=%h/projects/chess-learning/.venv/bin/chess-learning refresh --quiet
+Nice=10
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+# first full run of a few thousand new games is the worst case; a weekly delta takes a minute or two
+TimeoutStartSec=2h
