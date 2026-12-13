@@ -1,21 +1,24 @@
 #!/bin/bash
-# Idempotent install of princeton-nlp/queen_pawn-8 (README "Run" commands) on lair.
+# Idempotent install of princeton-nlp/queen_pawn-8 on lair.
 #
 # Run on a COMPUTE node so uv/hf caches land in /scratch/local/demistry/.cache:
-#   srun -p general --gres=gpu:L40S:1 --cpus-per-task=8 --mem=64G --time=01:00:00 \
+#   srun -A cogneuroai -p general --gres=gpu:L40S:1 --cpus-per-task=8 --mem=64G --time=01:00:00 \
 #        zsh -c 'queen/setup_lair.sh'            # optional arg: model dir
 #
-# Steps (each skipped when already done):
-#   1. uv venv --python 3.12.12 $DIR/.venv
-#   2. huggingface-hub==1.27.0 into the venv
-#   3. hf download princeton-nlp/queen_pawn-8 --local-dir $DIR   (resumable)
-#   4. sha256 + size check of every file against $DIR/release.json
-#   5. uv pip sync requirements-inference.txt  (re-run only when the lock changes)
+# Steps (each a no-op when already done):
+#   1. uv sync --project queen --frozen  -> queen/.venv, from queen/uv.lock. lair's GPU nodes
+#      run driver 570 = CUDA 12.8, so the lock holds CUDA 12 wheels only: never cu13x, and no
+#      cuda-compat / LD_LIBRARY_PATH libraries.
+#   2. hf download princeton-nlp/queen_pawn-8 --local-dir $DIR   (resumable)
+#   3. sha256 + size check of every file against $DIR/release.json
+#   4. smoke test: CUDA 12 torch sees the GPU, BF16 matmul, imports, no cu13 packages
 set -euo pipefail
 
 DIR="${1:-/data/user/demistry/models/queen_pawn-8}"
 REPO="princeton-nlp/queen_pawn-8"
-PY="$DIR/.venv/bin/python"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENV="${QUEEN_VENV:-$HERE/.venv}"
+PY="$VENV/bin/python"
 
 if [ ! -d /scratch/local ]; then
   echo "ERROR: /scratch/local missing: run this on a compute node via srun ... zsh -c '...'" >&2
@@ -29,21 +32,15 @@ esac
 command -v uv >/dev/null || { echo "ERROR: uv not on PATH" >&2; exit 2; }
 
 mkdir -p "$DIR"
-echo "[setup] model dir: $DIR  host: $(hostname)  uv: $(uv --version)"
+echo "[setup] model dir: $DIR  venv: $VENV  host: $(hostname)  uv: $(uv --version)"
 
-if [ ! -x "$PY" ]; then
-  echo "[setup] creating venv"
-  uv venv --python 3.12.12 "$DIR/.venv"
-fi
-
-if ! "$PY" -c 'import huggingface_hub as h; assert h.__version__ == "1.27.0"' 2>/dev/null; then
-  echo "[setup] installing huggingface-hub==1.27.0"
-  uv pip install --python "$PY" huggingface-hub==1.27.0
-fi
+# uv sync is itself idempotent: it only installs what differs from uv.lock.
+echo "[setup] uv sync --project $HERE --frozen"
+UV_PROJECT_ENVIRONMENT="$VENV" uv sync --project "$HERE" --frozen
 
 # hf download is itself idempotent/resumable (skips files already up to date).
 echo "[setup] hf download $REPO"
-"$DIR/.venv/bin/hf" download "$REPO" --local-dir "$DIR"
+"$VENV/bin/hf" download "$REPO" --local-dir "$DIR"
 
 echo "[setup] verifying checksums from release.json"
 "$PY" - "$DIR" <<'EOF'
@@ -69,37 +66,24 @@ if bad:
 print(f'[setup] {len(files)} files OK')
 EOF
 
-REQ="$DIR/requirements-inference.txt"
-STAMP="$DIR/.venv/.queen-requirements.sha256"
-REQ_SHA="$(sha256sum "$REQ" | cut -d' ' -f1)"
-if [ "$(cat "$STAMP" 2>/dev/null || true)" != "$REQ_SHA" ]; then
-  echo "[setup] uv pip sync $REQ"
-  uv pip sync --python "$PY" "$REQ"
-  echo "$REQ_SHA" > "$STAMP"
-else
-  echo "[setup] requirements already synced"
-fi
-
-# 6. CUDA forward compatibility. The pinned wheels are cu130 (need driver >= 580); lair's
-#    nodes run 570.x (CUDA 12.8). NVIDIA's cuda-compat package ships a newer user-space
-#    libcuda that datacenter GPUs (L40S, H100) can use on an older kernel driver. It is
-#    unpacked (no root) into $DIR/cuda-compat; queen/qpython.sh puts it on LD_LIBRARY_PATH.
-COMPAT_DEB="cuda-compat-13-0_580.95.05-0ubuntu1_amd64.deb"
-COMPAT_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/$COMPAT_DEB"
-COMPAT_DIR="$DIR/cuda-compat"
-export QUEEN_MODEL_DIR="$DIR"   # for qpython.sh
-DRV="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || true)"
-if [ -n "$DRV" ] && [ "${DRV%%.*}" -lt 580 ] && [ ! -e "$COMPAT_DIR/libcuda.so.1" ]; then
-  echo "[setup] driver $DRV < 580: installing $COMPAT_DEB into $COMPAT_DIR"
-  TMP="$(mktemp -d "${XDG_CACHE_HOME:-/tmp}/queen-compat.XXXXXX")"
-  curl -fsSL -o "$TMP/$COMPAT_DEB" "$COMPAT_URL"
-  dpkg-deb -x "$TMP/$COMPAT_DEB" "$TMP/x"
-  mkdir -p "$COMPAT_DIR"
-  cp -a "$TMP"/x/usr/local/cuda-*/compat/. "$COMPAT_DIR/"
-  rm -rf "$TMP"
-fi
-[ -e "$COMPAT_DIR/libcuda.so.1" ] && echo "[setup] cuda-compat: $(ls "$COMPAT_DIR" | tr '\n' ' ')"
-
-"$(dirname "$0")/qpython.sh" -c 'import torch; ok = torch.cuda.is_available(); print("[setup] torch", torch.__version__, "cuda", torch.version.cuda, "| cuda available:", ok); x = torch.ones(1024, 1024, device="cuda", dtype=torch.bfloat16) if ok else None; print("[setup] bf16 matmul ok:", float((x @ x)[0, 0]) == 1024.0 if ok else "skipped (no GPU)")'
-"$(dirname "$0")/qpython.sh" -c 'import vllm, transformers, chess; print("[setup] vllm", vllm.__version__, "| transformers", transformers.__version__, "| chess", chess.__version__)'
+QUEEN_VENV="$VENV" "$HERE/qpython.sh" - <<'EOF'
+import importlib.metadata as md
+import os
+import torch
+assert "cuda-compat" not in os.environ.get("LD_LIBRARY_PATH", ""), "cuda-compat on LD_LIBRARY_PATH"
+cu = torch.version.cuda
+ok = torch.cuda.is_available()
+print("[setup] torch", torch.__version__, "cuda", cu, "| cuda available:", ok)
+assert cu and cu.startswith("12."), f"expected a CUDA 12 torch build, got {cu}"
+names = {d.metadata["Name"].lower(): d.version for d in md.distributions()}
+cu13 = sorted(n for n, v in names.items()
+              if "cu13" in n or (n.startswith(("nvidia-cuda-runtime", "cuda-toolkit")) and v.startswith("13")))
+assert not cu13, f"CUDA 13 packages in the venv: {cu13}"
+if ok:
+    x = torch.ones(1024, 1024, device="cuda", dtype=torch.bfloat16)
+    print("[setup]", torch.cuda.get_device_name(), "| bf16 matmul ok:", float((x @ x)[0, 0]) == 1024.0)
+else:
+    print("[setup] bf16 matmul skipped (no GPU visible)")
+EOF
+QUEEN_VENV="$VENV" "$HERE/qpython.sh" -c 'import vllm, transformers, chess; print("[setup] vllm", vllm.__version__, "| transformers", transformers.__version__, "| chess", chess.__version__)'
 echo "[setup] done"
