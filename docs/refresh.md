@@ -64,7 +64,7 @@ If a later step fails, the previous `insights.json` is kept but its `last_refres
 
 ## systemd user units
 
-The units in `deploy/systemd/` run `refresh --quiet` from `~/projects/chess-learning/.venv` every Monday at 06:00 (`Persistent=true` catches up after downtime; up to 15 minutes of random delay), at `Nice=10` with idle I/O priority. The service has a 2 h timeout, because the first run over a few thousand new games is the worst case; a weekly delta takes a minute or two.
+The units in `deploy/systemd/` run `refresh --quiet` from `~/projects/learning-chess/.venv` every Monday at 06:00 (`Persistent=true` catches up after downtime; up to 15 minutes of random delay), at `Nice=10` with idle I/O priority. The service has a 2 h timeout, because the first run over a few thousand new games is the worst case; a weekly delta takes a minute or two.
 
 ```bash
 uv sync                                                   # creates .venv/bin/chess-learning
