@@ -32,10 +32,10 @@ Cheap and incremental. Patterns read the cached Stockfish review. The only extra
 
 ## Outputs
 
-- `reports/out/patterns.md`: a one-page "top patterns to practise on chess.com this month" for your phone. It shows the top 3 repeated patterns with the chess.com puzzle theme, one over-the-board habit and two recent examples each.
+- `reports/out/patterns.md`: a one-page "top patterns to practise on chess.com this month" for your phone. It shows the top 3 repeated patterns with where to practise (a chess.com theme when one likely exists, otherwise a free lichess theme), one over-the-board habit and two recent examples each.
 - `work/patterns.json` (`schema_version` 1), for a dashboard or Glance widget:
-  - `summary.top_repeated[]`: `{key, name, occurrences, missed, allowed, games, points_per_100, trend, arrow, chesscom_themes, advice}`.
-  - `patterns[]` (ranked): `{key, name, rank, rank_score, occurrences, games, missed{…}, allowed{…}, wp_lost_total, wp_lost_mean, share_of_errors, points_per_100, chance_per_100, trend{recent_per100, prior_per100, recent_count, prior_count, z, direction, arrow}, repeated, mostly, variants, monthly[{month, games, count, per100}], examples[≤5], practice{chesscom_themes, habit, checklist, line}}`.
+  - `summary.top_repeated[]`: `{key, name, occurrences, missed, allowed, games, points_per_100, trend, arrow, chesscom_themes, chesscom_status, lichess_theme, lichess_url, advice}`.
+  - `patterns[]` (ranked): `{key, name, rank, rank_score, occurrences, games, missed{…}, allowed{…}, wp_lost_total, wp_lost_mean, share_of_errors, points_per_100, chance_per_100, trend{recent_per100, prior_per100, recent_count, prior_count, z, direction, arrow}, repeated, mostly, variants, monthly[{month, games, count, per100}], examples[≤5], practice{chesscom{themes, status, removed}, lichess{theme, url}, chesscom_themes, chesscom_status, lichess_theme, lichess_url, habit, checklist, line}}`.
   - Also: `context[]` (same stats for time trouble, phase and so on), `totals`, `params`, `engine` and `months`.
 - `work/pattern_occurrences.jsonl`: one line per error, with the position, moves, win% lost, clock, `missed`/`allowed` labels with details, `context`, `game_url` and `half_move_index`. Use it to audit labels.
 
@@ -43,6 +43,6 @@ The weekly [refresh](refresh.md) also publishes a smaller `data/insights.json` s
 
 ## Caveats
 
-- The chess.com puzzle theme names in `PRACTICE` are the ones known at the time of writing. chess.com reworked its theme list in September 2026, so check them under Puzzles → Custom Puzzles.
+- chess.com reworked its puzzle themes in September 2026 and members/staff report Defense, Deflection, Clearance, Sacrifice, Decoy and Interference were removed ([forum thread](https://www.chess.com/forum/view/general/less-custom-puzzle-themes-why), [help center](https://support.chess.com/en/articles/8708983-how-are-the-next-puzzles-chosen-for-me-when-i-am-training)). The current menu is client-rendered, so the remaining names (status `likely`) are unconfirmed; check them under Puzzles → Custom Puzzles. Every pattern also has a free lichess theme (keys verified against lichess-org/lila `translation/source/puzzleTheme.xml`); `insights.json` `top[*]` carries a ready-to-show `practice` string and `practice_url`.
 - chess.com's `?move=` game-URL parameter is undocumented, so examples link the game and give the move number.
 - The review keeps one line per position, so *defensive resource* means "Stockfish's move parried the threat and held, yours didn't". It does not prove there was only one move.

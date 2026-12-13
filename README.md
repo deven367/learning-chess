@@ -47,7 +47,7 @@ Results appear under `web/dist/`: `report.html`, a phone-friendly `patterns.html
 ## What the analysis produces
 
 - **Report** (`reports/out/report.html`): your weaknesses ranked by the points they cost per 100 games, openings, time management and conversion, and the positions to study.
-- **Recurring patterns** (`reports/out/patterns.md`, `work/patterns.json`): each missed or allowed motif (fork, pin, hung piece, back-rank mate and so on) with its frequency, cost, trend, the chess.com puzzle themes to practise and one habit. A one-page "top patterns to practise" is made for your phone. Detection rules, the ranking formula and the JSON schema are in [docs/patterns.md](docs/patterns.md).
+- **Recurring patterns** (`reports/out/patterns.md`, `work/patterns.json`): each missed or allowed motif (fork, pin, hung piece, back-rank mate and so on) with its frequency, cost, trend, the chess.com puzzle theme (or a free lichess theme) to practise and one habit. A one-page "top patterns to practise" is made for your phone. Detection rules, the ranking formula and the JSON schema are in [docs/patterns.md](docs/patterns.md).
 - **Puzzles** (`reports/out/puzzles.pgn`, `puzzles.csv`): positions from your own games where you went wrong, with Stockfish's line as the solution. Import the PGN into a chess app or the CSV into Anki.
 
 ## Study app
@@ -94,4 +94,4 @@ Code moves between machines through git: `origin` is GitHub, and `lair` is a bar
 - `report` reads the existing `work/critical_positions.jsonl`. Re-run `extract` after changing filters.
 - `refresh` never runs `extract`, `hints` or `web build`, so the study app's position deck stays fixed.
 - About 56% of errors get no tactical label, because patterns are only recorded when the rule's follow-through is verified.
-- chess.com puzzle theme names may drift; check them under Puzzles, Custom Puzzles.
+- chess.com removed several puzzle themes in Sept 2026 (Defense, Deflection and others) and the current names can't be confirmed from outside the app. Each pattern names a chess.com theme only where one likely still exists, and always a free lichess theme as fallback.

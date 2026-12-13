@@ -50,7 +50,9 @@ Written under `--publish`:
     {"name": "Hung a piece", "occurrences": 457, "games": 421, "points_per_100": 8.92,
      "trend": "flat",                      // up | down | flat (last 90 days vs before)
      "arrow": "→",
-     "themes": ["Hanging Piece"],          // chess.com puzzle themes to practise
+     "themes": ["Hanging Piece"],          // chess.com puzzle themes to practise ([] when chess.com has none)
+     "practice": "chess.com Puzzles → Custom → Hanging Piece", // ready-to-show line; a lichess theme when chess.com has none
+     "practice_url": "https://www.chess.com/puzzles/learning", // or https://lichess.org/training/<key>
      "habit": "Blunder check before you let go: ..."}
   ],
   "last_refresh_status": "ok",             // ok | fetch_failed | failed: <step>

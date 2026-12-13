@@ -999,7 +999,7 @@ def practice_where(pr: dict) -> str:
                 f"(or free: lichess {li['theme']}, {li['url']})")
     since = f" {CHESSCOM_SINCE}" if cc["status"] == "removed" else ""
     return (f"chess.com has no theme for this{since} → practise free on lichess: {li['url']}; "
-            "on chess.com use rated Puzzles with the habit below")
+            "on chess.com use rated Puzzles plus this pattern's habit")
 
 
 def practice_block(spec: dict, habit: str) -> dict:
