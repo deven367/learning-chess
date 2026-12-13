@@ -1,6 +1,9 @@
 /* Chess study app: dashboard, find-the-move trainer with spaced repetition, positions explorer, game viewer.
-   Vanilla JS, no dependencies. Data comes from data/*.json written by `chess-learning web build`. */
-"use strict";
+   Vanilla JS ES modules, no dependencies. Data comes from data/*.json written by `chess-learning web build`.
+   Study rules (scheduling, mastery, sessions) live in study.js; the synced progress log in progress.js. */
+
+import * as S from "./study.js";
+import { Progress, KEYS } from "./progress.js";
 
 // ------------------------------------------------------------------ utilities
 
@@ -16,7 +19,8 @@ const TAG_LABEL = {
   allowed_mate: "allowed mate", time_trouble: "time trouble", hasty: "hasty",
 };
 const tagLabel = (t) => TAG_LABEL[t] || t;
-const DATA = { index: null, games: null, cache: new Map() };
+// index: data/index.json; canon: id -> canonical id (identical boards are one card); uniq: canonical positions only
+const DATA = { index: null, games: null, cache: new Map(), canon: new Map(), byId: new Map(), uniq: [] };
 
 async function getJSON(url) {
   const r = await fetch(url);
@@ -24,7 +28,11 @@ async function getJSON(url) {
   return r.json();
 }
 async function getGame(uuid) {
-  if (!DATA.cache.has(uuid)) DATA.cache.set(uuid, getJSON(`data/games/${encodeURIComponent(uuid)}.json`));
+  if (!DATA.cache.has(uuid)) {
+    const p = getJSON(`data/games/${encodeURIComponent(uuid)}.json`);
+    DATA.cache.set(uuid, p);
+    p.catch(() => DATA.cache.delete(uuid)); // a failed load is retried next time
+  }
   return DATA.cache.get(uuid);
 }
 async function getGameList() {
@@ -33,38 +41,26 @@ async function getGameList() {
 }
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-  set(k, v) { localStorage.setItem(k, JSON.stringify(v)); },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (err) { console.warn("localStorage:", err); } },
 };
 
-// ------------------------------------------------------------------ spaced repetition (SM-2 style, localStorage)
+// ------------------------------------------------------------------ study progress (event log, synced via the server)
 
-const DAY = 86400e3;
-const SRS = {
-  key: "cl.srs",
-  all() { return (this._c ||= store.get(this.key, {})); },
-  card(id) { return this.all()[id]; },
-  next(card, g) {
-    const c = card ? { ...card } : { ease: 2.5, ivl: 0, reps: 0, lapses: 0 };
-    if (g === 1) { c.lapses++; c.reps = 0; c.ivl = 0; c.ease = Math.max(1.3, c.ease - 0.2); c.wait = 60e3; }
-    else {
-      if (g === 2) { c.ivl = Math.max(1, c.ivl * 1.2); c.ease = Math.max(1.3, c.ease - 0.15); }
-      else if (g === 3) c.ivl = c.reps === 0 ? 1 : c.reps === 1 ? 3 : c.ivl * c.ease;
-      else { c.ivl = c.reps === 0 ? 3 : c.ivl * c.ease * 1.3; c.ease += 0.15; }
-      c.reps++; c.wait = c.ivl * DAY;
-    }
-    return c;
-  },
-  grade(id, g) {
-    const c = this.next(this.card(id), g);
-    c.due = Date.now() + c.wait; c.last = Date.now(); delete c.wait;
-    this.all()[id] = c; store.set(this.key, this.all());
-    const log = store.get("cl.log", {}); const day = new Date().toISOString().slice(0, 10);
-    log[day] = (log[day] || 0) + 1; store.set("cl.log", log);
-    return c;
-  },
-  label(id, g) { const w = this.next(this.card(id), g).wait; return w < DAY ? `${Math.round(w / 60e3)} min` : `${Math.round(w / DAY)} d`; },
-  reviewedToday() { return store.get("cl.log", {})[new Date().toISOString().slice(0, 10)] || 0; },
+const PROG = new Progress({
+  storage: localStorage, fetch: (...a) => fetch(...a),
+  canon: (id) => DATA.canon.get(id) ?? id, known: (id) => DATA.canon.has(id),
+});
+const canon = (id) => DATA.canon.get(id) ?? id;
+const MASTERY_HELP = `A position is mastered (retired: never scheduled again) when you press 4 · Easy · learnt, or after ` +
+  `${S.MASTERY_CLEAN_STREAK} clean solves in a row (right on the first try, no hints, graded Good) at least ` +
+  `${S.MASTERY_MIN_GAP_MS / S.HOUR} h apart. Any miss resets the streak. Un-retire it from Positions.`;
+const GRADE_HELP = {
+  1: `Again: you missed it. It is due again in ${S.fmtWait(S.AGAIN_WAIT_MS)}, and if at least ${S.AGAIN_REQUEUE_GAP} cards are left in this session it comes back once, ${S.AGAIN_REQUEUE_GAP} cards later (otherwise Retry misses offers it at the end).`,
+  2: "Hard: solved, but with hints or a second try.",
+  3: "Good: solved. A clean solve (first try, no hints) counts toward mastery.",
+  4: "Easy · learnt: you know this one. Retire it now; it is never scheduled again (un-retire from Positions).",
 };
+const gradeName = (g) => (g === 4 ? "Easy · learnt" : cap(S.GRADES[g - 1]));
 
 // ------------------------------------------------------------------ board (own SVG; piece art from python-chess)
 
@@ -307,9 +303,9 @@ function explainHtml(d) {
 
 // ------------------------------------------------------------------ progressive hints
 
-const GRADES = ["again", "hard", "good", "easy"];
 const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
 const HINT_DEPTH = 18; // `chess-learning hints` default depth; hints.jsonl rows don't record it
+const MAX_ATTEMPTS = 2; // first wrong move: "try again"; second wrong move reveals
 // Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
 function hintLevels(h) {
   if (!h) return [];
@@ -323,73 +319,101 @@ function hintLevels(h) {
 
 // ------------------------------------------------------------------ position study (trainer + single position)
 
+/**
+ * Mount one study card into `slot`.
+ * opts.mode: "train" (Next puzzle / Skip; opts.onGrade(result) records and advances, opts.onSkip())
+ *            "single" (the #/pos view: grade once, then "Saved"; opts.onGrade returns {wait, mastered})
+ * opts.live(): false once a newer view/card has been requested; the stale mount is dropped and returns null.
+ */
 async function mountStudy(slot, summary, opts = {}) {
   const g = await getGame(summary.uuid);
+  if (opts.live && !opts.live()) return null;
   const root = document.createElement("div"); // fresh element per mount so listeners never pile up
   slot.replaceChildren(root);
   const d = g.positions[String(summary.ply)];
   if (!d) { root.innerHTML = `<p class="banner bad">Position ${esc(summary.id)} is missing from its game file — rebuild the bundle.</p>`; return null; }
+  const train = opts.mode === "train";
   root.innerHTML = `<div class="study"><div class="boardcol"><div class="bslot"></div>
-      <div class="boardbar"><button data-a="prev" title="←">◀</button><button data-a="next" title="→">▶</button>
-      <span class="grow muted small stepinfo"></span><button data-a="flip" title="F">⇅ Flip</button></div>
+      <div class="boardbar"><span class="linectl" hidden><span class="muted small">Stockfish line</span>
+        <button data-a="prev" title="Previous move of Stockfish's line (←)">◀</button><button data-a="next" title="Next move of Stockfish's line (→)">▶</button></span>
+      <span class="grow muted small stepinfo"></span><button data-a="flip" title="Flip the board (F)">⇅ Flip</button></div>
       <div class="legend"></div></div><div class="panel"></div></div>`;
   const svg = boardEl(); $(".bslot", root).appendChild(svg);
   const board = new Board(svg, d.color);
-  const st = { revealed: false, you: null, step: 0, hint: false, graded: null, nh: 0 };
+  // you: the final move tried; wrong: the first wrong try; committed: graded/skipped (the per-card lock)
+  const st = { revealed: false, you: null, wrong: null, attempts: 0, ok: false, step: 0, hint: false, nh: 0, committed: false, saved: null };
   const levels = hintLevels(d.hints); // progressive hints available for this position (empty without work/hints.jsonl)
   const hintsUsed = () => (levels.length ? st.nh : st.hint ? 1 : 0);
-  const solved = () => !!st.you && st.you === d.best_uci;
+  const result = () => ({ ok: st.ok, attempts: st.attempts, hints: hintsUsed() });
   function nextHint() {
     if (st.revealed) return;
-    if (!levels.length) st.hint = true; // legacy: highlight the piece to move
+    if (!levels.length) { if (st.hint) return; st.hint = true; } // legacy: highlight the piece to move
     else if (st.nh < levels.length) { st.nh++; if (levels[st.nh - 1].k === "piece") st.hint = true; }
     else return;
     drawPanel(); drawBoard();
   }
   const prevMove = d.ply > 0 && g.uci ? g.uci[d.ply - 1] : null;
   const side = cap(d.color);
+  const san = (u) => d.legal[u] || u;
 
   function drawBoard() {
     if (!st.revealed) {
-      board.set({ fen: d.fen, last: prevMove, hint: st.hint && d.best_uci ? d.best_uci.slice(0, 2) : null, arrows: st.you ? [[st.you, "you"]] : [] });
+      board.set({ fen: d.fen, last: prevMove, hint: st.hint && d.best_uci ? d.best_uci.slice(0, 2) : null, arrows: st.wrong ? [[st.wrong, "wrong"]] : [] });
       board.setInput(d.legal, onUserMove);
     } else {
       board.setInput(null, null);
       if (st.step === 0) {
         const arrows = [[d.played_uci, "played"], [d.best_uci, "best"]];
+        if (st.wrong && st.wrong !== d.best_uci && st.wrong !== d.played_uci && st.wrong !== st.you) arrows.unshift([st.wrong, "wrong"]);
         if (st.you && st.you !== d.best_uci && st.you !== d.played_uci) arrows.push([st.you, "you"]);
         board.set({ fen: d.fen, last: prevMove, arrows });
       } else {
         board.set({ fen: d.pv_fens[st.step - 1], last: d.pv_uci[st.step - 1], arrows: d.pv_uci[st.step] ? [[d.pv_uci[st.step], "next"]] : [] });
       }
     }
-    $(".stepinfo", root).textContent = st.revealed ? (st.step ? `Stockfish line: move ${st.step}/${d.pv_uci.length}` : "Position before your move") : "";
+    $(".linectl", root).hidden = !st.revealed;
+    $(".stepinfo", root).textContent = st.revealed ? (st.step ? `move ${st.step}/${d.pv_uci.length}` : "position before your move") : "";
     $$(".pv button", root).forEach((b) => b.classList.toggle("on", +b.dataset.step === st.step));
+    const tried = st.you && st.you !== d.best_uci && st.you !== d.played_uci;
     $(".legend", root).innerHTML = st.revealed
-      ? `<span><i style="background:#15a12b"></i>Stockfish</span><span><i style="background:#d93b3b"></i>your game move</span>${st.you && st.you !== d.best_uci && st.you !== d.played_uci ? `<span><i style="background:#2f7ed8"></i>your try</span>` : ""}`
+      ? `<span><i style="background:#15a12b"></i>Stockfish</span><span><i style="background:#d93b3b"></i>your game move</span>${tried ? `<span><i style="background:#2f7ed8"></i>your try</span>` : ""}`
+      : st.wrong ? `<span><i style="background:#2f7ed8;opacity:.45"></i>your first try</span><span>Drag or click a piece for your second try.</span>`
       : `<span>Drag or click a piece to answer.</span>`;
   }
-  function onUserMove(uci) { st.you = uci; reveal(); }
+  function onUserMove(uci) {
+    if (st.revealed || st.committed) return;
+    st.attempts++;
+    if (uci === d.best_uci) { st.you = uci; st.ok = true; reveal(); return; }
+    if (st.attempts >= MAX_ATTEMPTS) { st.you = uci; reveal(); return; }
+    st.wrong = uci; // first miss: say so, reset the board, keep the try visible faintly
+    drawPanel(); drawBoard();
+  }
   function reveal() { if (st.revealed) return; st.revealed = true; st.step = 0; drawPanel(); drawBoard(); }
   function stepTo(k) { if (!st.revealed) return; st.step = Math.max(0, Math.min(d.pv_uci.length, k)); drawBoard(); }
 
   function verdict() {
-    if (!st.you) return `<div class="banner neutral">Revealed. Stockfish plays <b>${esc(d.best_san)}</b>.</div>`;
-    const san = d.legal[st.you] || st.you;
-    if (st.you === d.best_uci) return `<div class="banner ok">✓ Correct — ${esc(san)} is Stockfish's move.</div>`;
-    if (st.you === d.played_uci) return `<div class="banner bad">✗ ${esc(san)} is the move you played in the game — it dropped your win chance by ${Math.round(d.win_prob_loss)} points. Stockfish: <b>${esc(d.best_san)}</b>.</div>`;
-    return `<div class="banner bad">✗ ${esc(san)} is not Stockfish's choice (<b>${esc(d.best_san)}</b>). This bundle only has engine numbers for the best move and your game move, so other tries can't be scored.</div>`;
+    const best = `<b>${esc(d.best_san)}</b>`;
+    if (st.ok) return st.attempts > 1 ? `<div class="banner ok">✓ Correct on the second try (first: ${esc(san(st.wrong))}) — ${esc(san(st.you))} is Stockfish's move.</div>`
+      : `<div class="banner ok">✓ Correct — ${esc(san(st.you))} is Stockfish's move.</div>`;
+    if (!st.you) return `<div class="banner neutral">Revealed${st.wrong ? ` after one try (${esc(san(st.wrong))})` : ""}. Stockfish plays ${best}.</div>`;
+    const m = esc(san(st.you));
+    if (st.you === d.played_uci) return `<div class="banner bad">✗ ${m} is the move you played in the game — it dropped your win chance by ${Math.round(d.win_prob_loss)} points. Stockfish: ${best}.</div>`;
+    return `<div class="banner bad">✗ ${m} is not Stockfish's choice (${best}). This bundle only has engine numbers for the best move and your game move, so other tries can't be scored.</div>`;
   }
+  const masteredNote = () => {
+    const c = PROG.card(d.id);
+    if (!c || !c.mastered) return "";
+    return `<p class="small mastered-note"><span class="chip good" title="${esc(MASTERY_HELP)}">mastered</span> retired from the trainer${opts.mode === "single" ? ` · <button class="mini" data-a="unretire" title="Put it back in the trainer as due now">un-retire</button>` : ""}</p>`;
+  };
   function drawPanel() {
     const P = $(".panel", root);
     const ctx = `<p class="muted small">${esc(d.opening)} · ${esc(d.date)} · you ${d.rating} vs ${d.opponent_rating} · move ${d.move_number} · ${esc(d.phase)} · clock ${clock(d.clock_seconds)}</p>`;
     const tags = d.tags.filter((t) => t !== d.phase).map((t) => `<span class="chip">${esc(tagLabel(t))}</span>`).join("");
     const links = `<p class="small"><a href="#/game/${encodeURIComponent(d.uuid)}?ply=${d.ply}">Open in game viewer</a> · <a href="${esc(d.game_url)}" target="_blank" rel="noopener">chess.com game ↗</a></p>`;
     if (!st.revealed) {
-      P.innerHTML = `<div class="card"><p class="prompt">${side} to move — find the best move</p>${ctx}
-        <div class="facts"><div class="fact"><div class="l">Stockfish eval</div><div class="v">${esc(d.eval_before)}</div></div>
-        <div class="fact"><div class="l">Your win chance</div><div class="v">${pct(d.win_prob_before)}</div></div>
-        <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${d.classification}">${esc(d.classification)}</span></div></div></div>
+      // no eval / win chance / classification before the answer: they give it away
+      const retry = st.wrong ? `<div class="banner neutral">Not quite — try again.${st.wrong === d.played_uci ? ` ${esc(san(st.wrong))} is what you played in the game.` : ""} <span class="small">One more try, or show the answer.</span></div>` : "";
+      P.innerHTML = `<div class="card"><p class="prompt">${side} to move — find the best move</p>${ctx}${masteredNote()}${retry}
         ${hintStrip()}</div>`;
     } else {
       const pv = d.pv_san.map((s, i) => {
@@ -402,17 +426,20 @@ async function mountStudy(slot, summary, opts = {}) {
         ? `<details class="card full" ${open ? "open" : ""}><summary>Full model analysis <span class="muted">(long, may contain errors)</span></summary>${explainHtml(d)}</details>`
         : `<div class="card">${explainHtml(d)}</div>`;
       P.innerHTML = `${answerCard()}
-        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ or ← → to play it)</span></h3>
+        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ under the board, or ← →, to play it)</span></h3>
         <div class="pv"><button data-step="0">start</button>${pv}</div>
         <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
-        <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div></div>
+        <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div>
+        <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${d.classification}">${esc(d.classification)}</span></div></div></div>
         ${ctx}<div class="small">${tags}</div>${links}</div>${full}`;
     }
   }
   function hintStrip() {
+    // no Skip once a try was wrong: the card is a miss now, so the way on is Show answer (S does that too)
+    const skip = train && !st.wrong ? `<button class="ghost skip" data-a="skip" title="Next card without grading; it won't come back this session">Skip <kbd>S</kbd></button>` : "";
     if (!levels.length) {
-      return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or reveal.</p>
-        <div class="boardbar"><button data-a="hint">Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Reveal <kbd>Space</kbd></button></div>`;
+      return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or show the answer.</p>
+        <div class="boardbar"><button data-a="hint" ${st.hint ? "disabled" : ""}>Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div>`;
     }
     const shown = levels.slice(0, st.nh).map((l) => `<li class="hint-${l.k}"><span class="hl">${l.label}</span><span class="hv">${l.html}</span></li>`).join("");
     const dots = levels.map((_, i) => `<i class="${i < st.nh ? "on" : ""}"></i>`).join("");
@@ -421,7 +448,13 @@ async function mountStudy(slot, summary, opts = {}) {
         <span class="muted small">${st.nh ? `${st.nh} of ${levels.length}` : "try it first, then peek one at a time"}</span></div>
       ${shown ? `<ul class="hint-list">${shown}</ul>` : ""}
       <div class="boardbar"><button data-a="hint" ${done ? "disabled" : ""}>${done ? "No more hints" : `Hint ${st.nh + 1}/${levels.length} · ${levels[st.nh].label.toLowerCase()}`} <kbd>H</kbd></button>
-      <button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button></div></div>`;
+      <button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div></div>`;
+  }
+  function gradeLabel(g, r, card, now) {
+    if (g === 4) return card && card.mastered ? "stays retired" : "retire ✓";
+    const p = S.previewGrade(card, g, r, now);
+    if (card && card.mastered) return g === 1 ? `un-retire · ${S.fmtWait(p.wait)}` : "stays retired";
+    return p.mastered ? "→ mastered ✓" : S.fmtWait(p.wait);
   }
   function answerCard() {
     const h = d.hints, n = hintsUsed();
@@ -432,46 +465,67 @@ async function mountStudy(slot, summary, opts = {}) {
       const wn = h.why_not.trim(), tok = wn.split(/\s+/)[0], rest = wn.slice(tok.length).trim();
       why = tok.replace(/[?!+#]+$/, "") === d.played_san.replace(/[?!+#]+$/, "") ? `<b>${esc(tok)}</b> ${esc(rest)}` : `<b>${esc(d.played_san)}</b> — ${esc(wn)}`;
     } else why = `<b>${esc(d.played_san)}</b> <span class="muted">${esc(d.eval_after)}, −${Math.round(d.win_prob_loss)} win%</span>`;
-    let grades = "";
-    if (opts.grade !== false) {
-      const sg = suggestGrade();
-      const who = who0();
+    let actions = "";
+    if (st.saved) {
+      actions = `<div class="saved"><b>Saved</b> — ${st.saved.mastered ? "mastered: retired from the trainer" : `next review in ${esc(S.fmtWait(st.saved.wait))}`}.
+        <span class="small"><a href="#/positions">← Positions</a> · <a href="#/train">Trainer →</a></span></div>`;
+    } else if (opts.onGrade) {
+      const r = result(), sg = S.suggestGrade(r), card = PROG.card(d.id), now = Date.now();
+      const who = !st.you ? "Revealed" : st.ok ? (st.attempts > 1 ? "Solved on the 2nd try" : "Solved") : "Missed";
       const used = n === 0 ? "without hints" : `with ${n} hint${n === 1 ? "" : "s"}`;
-      grades = `<div class="grade-row"><div class="gr-head"><b>${who} ${used}</b><span class="muted small">suggested: ${cap(GRADES[sg - 1])} — you choose</span></div>
-        <div class="grades">${GRADES.map((nm, i) => `<button class="${nm} ${i + 1 === sg ? "suggest" : ""}" data-g="${i + 1}"><span>${i + 1} · ${cap(nm)}</span><small>${SRS.label(d.id, i + 1)}</small></button>`).join("")}</div>
-        ${st.graded ? `<p class="muted small">Saved: next review in ${esc(st.graded)}.</p>` : ""}</div>`;
-    } else if (n) grades = `<p class="muted small">${who0()} with ${n} hint${n === 1 ? "" : "s"}.</p>`;
-    return `<div class="card answer">${st.you ? verdict() : ""}
+      actions = `<div class="next-row"><button class="primary big" data-a="go">${train ? "Next puzzle →" : "Save"} <kbd>Enter</kbd></button>
+          <span class="small muted">records <b>${gradeName(sg)}</b> (${esc(gradeLabel(sg, r, card, now))})${train ? " and moves on" : ""}</span></div>
+        <div class="grade-row"><div class="gr-head"><span><b>${who} ${used}</b></span>
+          <span class="muted small">or grade it yourself${train ? " (also moves on)" : ""} <span class="info" title="${esc(MASTERY_HELP)}">ⓘ mastery</span></span></div>
+          <div class="grades">${[1, 2, 3, 4].map((k) => `<button class="${S.GRADES[k - 1]} ${k === sg ? "suggest" : ""}" data-g="${k}" title="${esc(GRADE_HELP[k])}"><span>${k} · ${gradeName(k)}</span><small>${esc(gradeLabel(k, r, card, now))}</small></button>`).join("")}</div></div>`;
+    } else if (n) actions = `<p class="muted small">${st.ok ? "Solved" : "Revealed"} with ${n} hint${n === 1 ? "" : "s"}.</p>`;
+    return `<div class="card answer">${verdict()}
       <div class="ans"><span class="ans-san">${esc(d.best_san)}</span><span class="ans-nums">${nums}</span></div>${idea}
-      <p class="ans-why">Your move: ${why}</p>${grades}</div>`;
+      <p class="ans-why">Your move: ${why}</p>${st.saved ? "" : masteredNote()}${actions}</div>`;
   }
-  const who0 = () => (!st.you ? "Revealed" : solved() ? "Solved" : "Missed");
-  // 0 hints → Easy, 1–2 → Good, 3+ → Hard; not solved → Again. A suggestion only: nothing is graded automatically.
-  function suggestGrade() { if (!solved()) return 1; const n = hintsUsed(); return n === 0 ? 4 : n <= 2 ? 3 : 2; }
+  // grade once (the synchronous per-card lock): a second key press, a double click or a stale screen records nothing
+  function commit(k) {
+    if (!st.revealed || st.committed || !opts.onGrade) return;
+    st.committed = true;
+    const out = opts.onGrade({ grade: k, ...result() });
+    if (out === false) { st.committed = false; return; }
+    if (!train) { st.saved = out; drawPanel(); }
+  }
+  function skip() {
+    if (!train || st.revealed || st.committed || !opts.onSkip) return;
+    if (st.wrong) { reveal(); return; } // a wrong try cannot be skipped away: show the answer (and grade it)
+    st.committed = true;
+    if (opts.onSkip() === false) st.committed = false;
+  }
+  function unretire() {
+    PROG.record({ id: d.id, kind: "unretire" });
+    drawPanel();
+  }
   root.addEventListener("toggle", (e) => { if (e.target.matches("details.full")) store.set(FULL_KEY, e.target.open); }, true);
   root.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
+    b.blur(); // so Enter / Space go to the shortcuts, not back to this button
     if (b.dataset.step != null) stepTo(+b.dataset.step);
-    else if (b.dataset.g) grade(+b.dataset.g);
-    else ({ prev: () => stepTo(st.step - 1), next: () => stepTo(st.step + 1), flip: () => board.flip(), reveal, hint: nextHint }[b.dataset.a] || (() => {}))();
+    else if (b.dataset.g) commit(+b.dataset.g);
+    else ({ prev: () => stepTo(st.step - 1), next: () => stepTo(st.step + 1), flip: () => board.flip(), reveal, hint: nextHint,
+            go: () => commit(S.suggestGrade(result())), skip, unretire }[b.dataset.a] || (() => {}))();
   });
-  function grade(k) {
-    if (!st.revealed) return;
-    const c = SRS.grade(d.id, k);
-    st.graded = c.ivl ? `${Math.round(c.ivl)} d` : "1 min";
-    if (opts.onGraded) opts.onGraded(d.id, k); else drawPanel();
-  }
   drawPanel(); drawBoard();
   if (opts.move && d.legal[opts.move]) onUserMove(opts.move); // deep link: #/pos/<id>?move=e2e4
   else if (opts.reveal) reveal();
   return {
+    id: d.id,
+    pristine: () => !st.revealed && !st.attempts && !hintsUsed() && !st.committed,
     key(e) {
-      if (e.key === " ") { e.preventDefault(); reveal(); }
-      else if (e.key === "ArrowRight") stepTo(st.step + 1);
-      else if (e.key === "ArrowLeft") stepTo(st.step - 1);
-      else if (/^[1-4]$/.test(e.key)) grade(+e.key);
-      else if (e.key === "h" || e.key === "H") nextHint();
-      else if (e.key === "f" || e.key === "F") board.flip();
+      const k = e.key;
+      if (k === " ") { e.preventDefault(); reveal(); }
+      else if (k === "Enter" || k === "n" || k === "N") { if (st.revealed) { e.preventDefault(); commit(S.suggestGrade(result())); } }
+      else if (/^[1-4]$/.test(k)) commit(+k);
+      else if (k === "s" || k === "S") skip();
+      else if (k === "ArrowRight") stepTo(st.step + 1);
+      else if (k === "ArrowLeft") stepTo(st.step - 1);
+      else if (k === "h" || k === "H") nextHint();
+      else if (k === "f" || k === "F") board.flip();
     },
   };
 }
@@ -496,24 +550,50 @@ function filterBar(positions, f) {
   }).join("");
 }
 const applyFilters = (positions, f) => positions.filter((p) => FILTERS.every(([k, , get]) => !f[k] || get(p).includes(f[k])));
-function readFilters(q) {
-  const f = store.get("cl.filters", {});
-  for (const [k] of FILTERS) if (q.has(k)) f[k] = q.get(k);
+/**
+ * Saved filters are per view (cl.filters = {train: {...}, positions: {...}}). Filter params in the URL (Dashboard
+ * "Train these →" links) replace the view's saved filters instead of being combined with them.
+ */
+function readFilters(view, q) {
+  let saved = store.get("cl.filters", {});
+  if (FILTERS.some(([k]) => k in saved)) saved = { train: { ...saved }, positions: { ...saved } }; // old shared format
+  const explicit = FILTERS.some(([k]) => q.has(k));
+  const f = explicit ? Object.fromEntries(FILTERS.filter(([k]) => q.get(k)).map(([k]) => [k, q.get(k)])) : { ...(saved[view] || {}) };
+  if (explicit && saved[view] && saved[view].mastered) f.mastered = saved[view].mastered; // a view option, not a filter
+  saveFilters(view, f, saved);
   return f;
+}
+function saveFilters(view, f, saved = null) {
+  saved = saved || store.get("cl.filters", {});
+  if (FILTERS.some(([k]) => k in saved)) saved = { train: { ...saved }, positions: { ...saved } };
+  const clean = Object.fromEntries(Object.entries(f).filter(([, v]) => v));
+  store.set("cl.filters", { ...saved, [view]: clean });
 }
 
 // ------------------------------------------------------------------ views
 
-let current = null; // { key(e) } of the active view
+// current: { key(e) } of the active view. gen: bumped by every route and every trainer card; an async load that
+// finishes after a newer one started is dropped instead of overwriting `current` or the page.
+let current = null, gen = 0, onProgress = null;
+const claim = () => { current = null; return ++gen; };
+const isLive = (t) => t === gen;
+const studyCounts = (positions) => S.counts(positions, PROG.cards, Date.now());
+const when = (ts) => new Date(ts).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+
+function studyKpi() {
+  const c = studyCounts(DATA.uniq), w = c.total ? (100 * c.mastered) / c.total : 0;
+  return `<div class="kpi study"><div class="v"><span>${c.due}</span> due · <span>${c.fresh}</span> new · <span>${c.mastered}</span> mastered</div>
+    <div class="mbar" title="${esc(MASTERY_HELP)}"><i style="width:${w.toFixed(1)}%"></i></div>
+    <div class="l">mastered ${c.mastered} / ${c.total} positions · ${PROG.reviewedOn()} reviewed today · <a href="#/train">Train →</a></div></div>`;
+}
 
 function viewDashboard(root) {
   const I = DATA.index, m = I.meta, t = I.time, c = I.conversion, ts = I.tactics;
-  const due = I.positions.filter((p) => { const k = SRS.card(p.id); return !k || k.due <= Date.now(); }).length;
   const kpis = [
     [m.rating ?? "–", `current rapid rating (${m.rating_date || "–"})`], [m.peak ?? "–", `peak (${m.peak_date || "–"})`],
     [m.rating != null ? m.target - m.rating : "–", `points to ${m.target}`], [m.reviewed, `games reviewed of ${m.games}`],
-    [m.per100.blunder, "blunders per 100 moves"], [due, "positions due to study"],
-  ].map(([v, l]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("");
+    [m.per100.blunder, "blunders per 100 moves"],
+  ].map(([v, l]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("") + `<span class="studykpi">${studyKpi()}</span>`;
   const FIX_LINK = { "Stop hanging pieces": "tag=hung_piece", "Spot the opponent's tactics": "tag=allowed_tactic", "Punish your opponent's mistakes": "tag=missed_tactic",
     "Manage the clock": "tag=time_trouble", "Slow down in critical moments": "tag=hasty", "Endgame technique": "phase=endgame",
     "Middlegame calculation": "phase=middlegame", "Opening play": "phase=opening" };
@@ -551,90 +631,249 @@ function viewDashboard(root) {
       <div class="grid g2">${openTable("white")}${openTable("black")}</div></div>
     <p class="muted small" style="margin-top:1rem">Explanations: ${m.explanations.guided} guided (LLM explains Stockfish's move), ${m.explanations.unguided} unguided (model's own pick). Stockfish evals are authoritative; model text can be wrong.</p>`;
   bindRatingHover($("#rating-chart"), I.rating);
+  onProgress = () => { const k = $(".studykpi", root); if (k) k.innerHTML = studyKpi(); };
 }
 
-function nextCard(list, skipId) {
-  const now = Date.now();
-  const due = [], fresh = [], ahead = [];
-  for (const p of list) {
-    const c = SRS.card(p.id);
-    if (!c) fresh.push(p); else if (c.due <= now) due.push([c.due, p]); else if (c.due <= now + 20 * 60e3) ahead.push([c.due, p]);
-  }
-  due.sort((a, b) => a[0] - b[0]); ahead.sort((a, b) => a[0] - b[0]);
-  const queue = [...due.map((x) => x[1]), ...fresh, ...ahead.map((x) => x[1])];
-  const pick = queue.find((p) => p.id !== skipId) || queue[0] || null;
-  return { pick, due: due.length, fresh: fresh.length, ahead: ahead.length };
-}
+// ------------------------------------------------------------------ trainer: sessions of 10
+
+const SESSION_KEY = "cl.session";
+const isSession = (x) => !!x && x.v === 1 && typeof x.sig === "string" && Array.isArray(x.queue) && x.queue.every((id) => typeof id === "string") &&
+  Number.isInteger(x.i) && x.i >= 0 && !!x.results && typeof x.results === "object" && ["requeued", "skipped", "elsewhere"].every((k) => Array.isArray(x[k]));
 
 async function viewTrain(root, q) {
-  const all = DATA.index.positions;
-  const f = readFilters(q);
-  let lastId = null;
-  root.innerHTML = `<div class="section-title"><h1>Trainer</h1><div class="progress"></div></div><div class="filters"></div><div class="slot"></div>`;
-  const drawFilters = () => { $(".filters", root).innerHTML = filterBar(all, f) + `<button data-clear>clear</button>`; };
-  async function next(forceId) {
-    const list = applyFilters(all, f);
-    const { pick, due, fresh, ahead } = nextCard(list, lastId);
-    const card = forceId ? all.find((p) => p.id === forceId) || pick : pick;
-    $(".progress", root).innerHTML = `<span><b>${due}</b> due</span><span><b>${fresh}</b> new</span><span><b>${ahead}</b> learning</span><span><b>${SRS.reviewedToday()}</b> reviewed today</span><span class="muted">${list.length} in filter</span>`;
-    const slot = $(".slot", root);
-    if (!card) {
-      const later = list.map((p) => SRS.card(p.id)?.due).filter(Boolean).sort((a, b) => a - b)[0];
-      slot.innerHTML = `<div class="card"><h2>All caught up 🎉</h2><p class="muted">${list.length ? `Next review ${later ? new Date(later).toLocaleString() : "–"}.` : "No positions match these filters."}</p></div>`;
-      current = null; return;
-    }
-    current = await mountStudy(slot, card, { reveal: q.get("reveal") === "1" && !lastId, onGraded: (id) => { lastId = id; next(); } });
+  const all = DATA.uniq; // duplicate boards are one card
+  const f = readFilters("train", q);
+  const deep = q.get("id") && DATA.byId.has(q.get("id")) ? canon(q.get("id")) : null;
+  let revealFirst = q.get("reveal") === "1";
+  if ([...q.keys()].length) history.replaceState(null, "", "#/train"); // a deep link or filter link is used once
+  root.innerHTML = `<div class="section-title"><h1>Trainer</h1><div class="progress"></div></div>
+    <div class="filters"></div><div class="sessbar"></div><div class="slot"></div>`;
+  const incl = () => f.mastered === "1";
+  const sig = () => JSON.stringify([...FILTERS.map(([k]) => f[k] || ""), incl()]);
+  const list = () => applyFilters(all, f);
+  const build = (exclude = [], first = null) => S.buildSession({ positions: list(), cards: PROG.cards, now: Date.now(), includeMastered: incl(), exclude, sig: sig(), first });
+  let ctl = null, savedRaw = null;
+  const save = () => {
+    const raw = JSON.stringify(sess);
+    try { localStorage.setItem(SESSION_KEY, raw); savedRaw = raw; } catch (err) { console.warn("localStorage:", err); }
+  };
+  // Another trainer tab shares cl.session. If it wrote since our last save, its copy is newer: adopt it before acting,
+  // so a card graded or skipped there is not graded again here.
+  const fresh = () => {
+    let raw;
+    try { raw = localStorage.getItem(SESSION_KEY); } catch { return; }
+    if (raw == null || raw === savedRaw) return;
+    let disk;
+    try { disk = JSON.parse(raw); } catch { return; }
+    if (isSession(disk) && disk.sig === sess.sig) { sess = disk; savedRaw = raw; }
+  };
+
+  let sess = store.get(SESSION_KEY, null);
+  if (!isSession(sess) || sess.sig !== sig() || (sess.done && Date.now() - (sess.finishedAt || 0) > S.SUMMARY_TTL_MS)) sess = build();
+  if (deep) { // show the linked card now, once, as this session's next card
+    sess.queue = sess.queue.filter((x, j) => j < sess.i || x !== deep);
+    sess.queue.splice(sess.i, 0, deep);
+    Object.assign(sess, { pinned: deep, done: false, finishedAt: null });
   }
+  save();
+
+  const drawFilters = () => {
+    $(".filters", root).innerHTML = filterBar(all, f) +
+      `<label class="chk" title="${esc(MASTERY_HELP)}"><span>&nbsp;</span><span><input type="checkbox" data-incl ${incl() ? "checked" : ""}> include mastered</span></label>` +
+      `<button data-clear>clear</button>`;
+  };
+  const drawHeader = () => {
+    const c = studyCounts(list());
+    $(".progress", root).innerHTML = `<span><b>${c.due}</b> due</span><span><b>${c.fresh}</b> new</span><span title="${esc(MASTERY_HELP)}"><b>${c.mastered}</b> mastered</span>` +
+      `<span><b>${PROG.reviewedOn()}</b> reviewed today</span><span class="muted">${c.total} in filter</span>`;
+    const bar = $(".sessbar", root);
+    if (sess.done || !sess.queue.length) { bar.innerHTML = ""; return; }
+    const { at, of } = S.sessionProgress(sess);
+    const seg = sess.queue.map((id, j) => {
+      const r = sess.results[id];
+      const cls = j === sess.i ? "cur" : j < sess.i ? (sess.elsewhere.includes(id) && !r ? "else" : r ? (j === sess.queue.lastIndexOf(id) ? r.last : r.first) : "") : "";
+      return `<i class="${cls}"></i>`;
+    }).join("");
+    bar.innerHTML = `<span class="sess-n">${sess.retry ? "Retry · " : ""}Card <b>${at}</b> / ${of}</span><span class="segs">${seg}</span>` +
+      `<span class="muted small">Enter / N: next puzzle after answering · S: skip · ? keys</span>`;
+  };
+
+  async function show() {
+    const t = claim(); ctl = null;
+    const id = S.sessionCurrent(sess, PROG.cards, { includeMastered: incl() });
+    save(); drawHeader();
+    if (!id) { summary(); return; }
+    const pos = DATA.byId.get(id);
+    if (!pos) { sess.i++; save(); return show(); } // a card from an older bundle
+    let mounted;
+    try {
+      mounted = await mountStudy($(".slot", root), pos, {
+        mode: "train", live: () => isLive(t), reveal: revealFirst,
+        onGrade: (r) => {
+          fresh();
+          const out = S.commitGrade(sess, id, r, { now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
+          if (!out) { show(); return; } // graded or skipped already (another tab): record nothing, show the current card
+          if (sess.pinned === id) sess.pinned = null;
+          PROG.record(out.event); save(); show();
+          return { wait: out.card.due - out.event.ts, mastered: out.mastered };
+        },
+        onSkip: () => {
+          fresh();
+          if (!S.commitSkip(sess, id)) { show(); return; }
+          if (sess.pinned === id) sess.pinned = null;
+          save(); show();
+        },
+      });
+    } catch (err) { // e.g. its game file failed to load: say so, with a way on, instead of a stuck screen
+      console.error(err);
+      if (isLive(t)) loadFailed(id, err);
+      return;
+    }
+    revealFirst = false;
+    if (isLive(t) && mounted) { current = ctl = mounted; window.scrollTo(0, 0); }
+  }
+
+  function loadFailed(id, err) {
+    $(".slot", root).innerHTML = `<div class="card"><h2>Couldn't load this position</h2>
+      <p class="muted small">${esc(id)}: ${esc(err && err.message ? err.message : err)}</p>
+      <div class="boardbar"><button class="primary" data-a="load-retry">Retry <kbd>R</kbd></button><button data-a="load-next">Next card <kbd>N</kbd></button></div></div>`;
+    current = { key(e) {
+      if (e.key === "r" || e.key === "R" || e.key === "Enter") { e.preventDefault(); show(); }
+      else if (e.key === "n" || e.key === "N") passFailed(id);
+    } };
+  }
+  function passFailed(id) { // move on without grading (counted as skipped)
+    fresh();
+    if (S.commitSkip(sess, id) && sess.pinned === id) sess.pinned = null;
+    save(); show();
+  }
+
+  function summary() {
+    const slot = $(".slot", root), n = list().length, c = studyCounts(list());
+    const left = c.due + c.fresh + (incl() ? c.mastered : 0);
+    const next = c.nextDue ? `Next review due ${esc(when(c.nextDue))}.` : "";
+    const sm = S.sessionSummary(sess);
+    let html;
+    if (!n) {
+      html = `<div class="card"><h2>No positions match these filters</h2><p class="muted">Change or <button class="mini" data-clear>clear</button> the filters above.</p></div>`;
+    } else if (!sess.queue.length) {
+      html = `<div class="card"><h2>All caught up 🎉</h2><p class="muted">Nothing due and nothing new in this filter (${c.mastered} of ${n} mastered). ${next}</p>
+        ${c.mastered && !incl() ? `<p class="small muted">Tick “include mastered” above to practise retired positions anyway.</p>` : ""}</div>`;
+    } else {
+      const stat = (v, l, cls) => `<div class="stat st-${cls}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
+      html = `<div class="card summary"><h2>${sess.retry ? "Retry" : "Session"} complete</h2>
+        <div class="stats">${stat(sm.clean, "first-try solves", "clean")}${stat(sm.hints, "solved with hints / 2nd try", "hints")}${stat(sm.missed, "missed", "missed")}
+          ${stat(sm.skipped, "skipped", "skipped")}${stat(sm.mastered, "newly mastered", "mastered")}</div>
+        ${sm.elsewhere ? `<p class="small muted">${sm.elsewhere} card${sm.elsewhere === 1 ? " was" : "s were"} reviewed or retired on another device and dropped from this session.</p>` : ""}
+        <div class="boardbar">${left ? `<button class="primary big" data-a="next10">Next ${Math.min(S.SESSION_SIZE, left)} → <kbd>Enter</kbd></button>` : ""}
+          ${sm.misses ? `<button data-a="retry">Retry misses (${sm.misses}) <kbd>R</kbd></button>` : ""}</div>
+        <p class="muted small">${left ? `Left in this filter: ${c.due} due · ${c.fresh} new.` : `All caught up 🎉 — nothing due or new in this filter. ${next}`} ${c.mastered} mastered.</p></div>`;
+    }
+    slot.innerHTML = html;
+    current = { key(e) {
+      if ((e.key === "Enter" || e.key === "n" || e.key === "N") && left && sess.queue.length) { e.preventDefault(); nextSession(); }
+      else if ((e.key === "r" || e.key === "R") && sm.misses) retry();
+    } };
+  }
+  const nextSession = () => { sess = build(S.carryOver(sess)); save(); show(); };
+  const retry = () => { sess = S.retrySession(sess, Date.now()); save(); show(); };
+  const restart = () => { sess = build(); save(); drawFilters(); show(); };
+
   root.addEventListener("change", (e) => {
-    const k = e.target.dataset.f; if (!k) return;
-    f[k] = e.target.value; store.set("cl.filters", f); lastId = null; next();
+    if (e.target.matches("[data-incl]")) { f.mastered = e.target.checked ? "1" : ""; }
+    else { const k = e.target.dataset.f; if (!k) return; f[k] = e.target.value; }
+    e.target.blur();
+    saveFilters("train", f); restart(); // new filters: new session
   });
-  root.addEventListener("click", (e) => { if (e.target.matches("[data-clear]")) { for (const k in f) f[k] = ""; store.set("cl.filters", f); drawFilters(); next(); } });
+  root.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.matches("[data-clear]")) { for (const k of FILTERS.map(([k]) => k)) f[k] = ""; saveFilters("train", f); restart(); }
+    else if (b.dataset.a === "next10") nextSession();
+    else if (b.dataset.a === "retry") retry();
+    else if (b.dataset.a === "load-retry") show();
+    else if (b.dataset.a === "load-next") passFailed(sess.queue[sess.i]);
+  });
+  onProgress = (why) => {
+    drawHeader();
+    if (why !== "remote") return;
+    if (!ctl) { if (sess.done || !sess.queue.length) summary(); return; }
+    // the card on screen was retired / reviewed on another device and is untouched here: move on
+    const probe = structuredClone(sess);
+    if (ctl.pristine() && S.sessionCurrent(probe, PROG.cards, { includeMastered: incl() }) !== ctl.id) show();
+  };
   drawFilters();
-  await next(q.get("id"));
+  await show();
 }
 
-async function viewPosition(root, id, q) {
-  const s = DATA.index.positions.find((p) => p.id === id);
+async function viewPosition(root, id, q, t) {
+  const s = DATA.byId.get(id);
   if (!s) { root.innerHTML = `<p class="banner bad">Unknown position ${esc(id)}.</p>`; return; }
-  root.innerHTML = `<p class="small"><a href="#/positions">← Positions</a></p><div class="slot"></div>`;
-  current = await mountStudy($(".slot", root), s, { reveal: q.get("reveal") === "1", move: q.get("move") });
+  const dup = canon(id) !== id ? ` · <span class="muted">same board as <a href="#/pos/${encodeURIComponent(canon(id))}">another position</a>; they share one card</span>` : "";
+  root.innerHTML = `<p class="small"><a href="#/positions">← Positions</a> · <a href="#/train">Trainer →</a>${dup}</p><div class="slot"></div>`;
+  let saved = false;
+  const ctl = await mountStudy($(".slot", root), s, {
+    mode: "single", live: () => isLive(t), reveal: q.get("reveal") === "1", move: q.get("move"),
+    onGrade: (r) => {
+      if (saved) return false;
+      saved = true;
+      const before = PROG.card(id), ev = PROG.record({ id: canon(id), kind: "grade", grade: r.grade, attempts: r.attempts, hints: r.hints, ok: r.ok });
+      const after = PROG.card(id);
+      return { wait: after.due - ev.ts, mastered: after.mastered && !(before && before.mastered) };
+    },
+  });
+  if (isLive(t) && ctl) current = ctl;
 }
 
 function viewPositions(root, q) {
-  const all = DATA.index.positions, f = readFilters(q);
-  let text = q.get("q") || "", sort = "priority", limit = 100;
+  const all = DATA.index.positions, f = readFilters("positions", q);
+  let text = q.get("q") || "", sort = "priority", limit = 100, status = "";
   root.innerHTML = `<div class="section-title"><h1>Positions</h1><span class="muted small count"></span></div>
     <div class="filters"><label>Search<input type="search" placeholder="opening, move, tag…" value="${esc(text)}"></label>
-    <span class="ff"></span><label>Sort<select data-sort><option value="priority">priority</option><option value="date">newest</option><option value="loss">win% lost</option></select></label></div>
+    <span class="ff"></span><label>Study<select data-status><option value="">all</option><option value="due">due</option><option value="fresh">new</option><option value="later">scheduled</option><option value="mastered">mastered</option></select></label>
+    <label>Sort<select data-sort><option value="priority">priority</option><option value="date">newest</option><option value="loss">win% lost</option></select></label></div>
     <div class="card table-wrap"><table class="list"></table></div>`;
+  const stateOf = (id) => { const c = PROG.card(id), now = Date.now(); return !c ? "fresh" : c.mastered ? "mastered" : c.due == null ? "fresh" : c.due <= now ? "due" : "later"; };
   const draw = () => {
     $(".ff", root).innerHTML = filterBar(all, f);
     const t = text.toLowerCase();
     let list = applyFilters(all, f).filter((p) => !t || [p.opening, p.played_san, p.best_san, p.date, p.idea, ...(p.themes || []), ...p.tags.map(tagLabel)].join(" ").toLowerCase().includes(t));
+    if (status) list = list.filter((p) => stateOf(p.id) === status);
     list = [...list].sort(sort === "date" ? (a, b) => b.date.localeCompare(a.date) : sort === "loss" ? (a, b) => b.win_prob_loss - a.win_prob_loss : (a, b) => b.priority - a.priority);
-    $(".count", root).textContent = `${list.length} of ${all.length}`;
-    const srs = (id) => { const c = SRS.card(id); return !c ? `<span class="chip">new</span>` : c.due <= Date.now() ? `<span class="chip warn">due</span>` : `<span class="muted small">${new Date(c.due).toLocaleDateString()}</span>`; };
-    $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>hint</th><th>review</th></tr>` +
+    const sc = studyCounts(DATA.uniq);
+    $(".count", root).textContent = `${list.length} of ${all.length} · ${sc.mastered} mastered`;
+    const srs = (id) => {
+      const st = stateOf(id), c = PROG.card(id);
+      const dup = canon(id) !== id ? ` <span class="chip" title="Same board as another position; they share one study card">same board</span>` : "";
+      if (st === "mastered") return `<span class="chip good" title="${esc(MASTERY_HELP)}">mastered</span> <button class="mini" data-unretire="${esc(id)}" title="Put it back in the trainer as due now">un-retire</button>${dup}`;
+      if (st === "fresh") return `<span class="chip">new</span>${dup}`;
+      if (st === "due") return `<span class="chip warn">due</span>${dup}`;
+      return `<span class="muted small" title="next review">${new Date(c.due).toLocaleDateString()}</span>${dup}`;
+    };
+    $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>hint</th><th>study</th></tr>` +
       list.slice(0, limit).map((p) => `<tr class="click" data-id="${esc(p.id)}"><td class="num">${p.date}</td><td>${esc(p.opening)}</td><td class="r">${p.move_number}${p.color === "black" ? "…" : "."}</td>
         <td>${esc(p.played_san)}</td><td><b>${esc(p.best_san)}</b></td><td class="r">${Math.round(p.win_prob_loss)}</td><td><span class="chip ${p.classification}">${p.classification}</span></td>
-        <td>${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td>${srs(p.id)}</td></tr>`).join("") +
+        <td>${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td class="studycell">${srs(p.id)}</td></tr>`).join("") +
       (list.length > limit ? `<tr><td colspan="10"><button data-more>show all ${list.length}</button></td></tr>` : "");
   };
   root.addEventListener("input", (e) => { if (e.target.type === "search") { text = e.target.value; draw(); } });
   root.addEventListener("change", (e) => {
-    if (e.target.dataset.f) { f[e.target.dataset.f] = e.target.value; store.set("cl.filters", f); draw(); }
+    if (e.target.dataset.f) { f[e.target.dataset.f] = e.target.value; saveFilters("positions", f); draw(); }
     if (e.target.matches("[data-sort]")) { sort = e.target.value; draw(); }
+    if (e.target.matches("[data-status]")) { status = e.target.value; draw(); }
   });
   root.addEventListener("click", (e) => {
     if (e.target.matches("[data-more]")) { limit = 1e9; draw(); return; }
+    const un = e.target.closest("[data-unretire]");
+    if (un) { PROG.record({ id: canon(un.dataset.unretire), kind: "unretire" }); draw(); return; }
     const tr = e.target.closest("tr[data-id]"); if (tr) location.hash = `#/pos/${encodeURIComponent(tr.dataset.id)}`;
   });
+  onProgress = draw;
   draw();
 }
 
-async function viewGames(root, q) {
+async function viewGames(root, q, t) {
   const games = await getGameList();
+  if (!isLive(t)) return;
   let text = q.get("q") || "", res = "", onlyPos = false, limit = 100;
   root.innerHTML = `<div class="section-title"><h1>Games</h1><span class="muted small count"></span></div>
     <div class="filters"><label>Search<input type="search" placeholder="opening, opponent, date…" value="${esc(text)}"></label>
@@ -660,8 +899,9 @@ async function viewGames(root, q) {
   draw();
 }
 
-async function viewGame(root, uuid, q) {
+async function viewGame(root, uuid, q, t) {
   const g = await getGame(uuid);
+  if (!isLive(t)) return;
   const n = g.san.length, me = (i) => (i % 2 === 0) === (g.color === "white");
   let cur = q.has("ply") ? Math.max(0, Math.min(n, +q.get("ply"))) : 0;
   const players = g.color === "white" ? [`you (${g.rating})`, `${g.opp} (${g.opp_rating})`] : [`${g.opp} (${g.opp_rating})`, `you (${g.rating})`];
@@ -735,29 +975,62 @@ async function route() {
   const parts = path.split("/").filter(Boolean), q = new URLSearchParams(qs || "");
   const root = $("#app"), fresh = root.cloneNode(false);
   root.replaceWith(fresh); // drop old listeners
-  current = null; tip.hide();
+  const t = claim(); onProgress = null; tip.hide();
   const name = parts[0] || "dashboard";
   $$(".topbar nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (name === "pos" ? "positions" : name === "game" ? "games" : name)));
   try {
     if (name === "dashboard") viewDashboard(fresh);
     else if (name === "train") await viewTrain(fresh, q);
     else if (name === "positions") viewPositions(fresh, q);
-    else if (name === "pos") await viewPosition(fresh, decodeURIComponent(parts.slice(1).join("/")), q);
-    else if (name === "games") await viewGames(fresh, q);
-    else if (name === "game") await viewGame(fresh, parts[1], q);
+    else if (name === "pos") await viewPosition(fresh, decodeURIComponent(parts.slice(1).join("/")), q, t);
+    else if (name === "games") await viewGames(fresh, q, t);
+    else if (name === "game") await viewGame(fresh, parts[1], q, t);
     else fresh.innerHTML = `<p class="pad">Not found. <a href="#/">Dashboard</a></p>`;
   } catch (err) {
     console.error(err);
-    fresh.innerHTML = `<p class="banner bad">${esc(err.message)}</p>`;
+    if (fresh.isConnected) fresh.innerHTML = `<p class="banner bad">${esc(err.message)}</p>`;
   }
-  window.scrollTo(0, 0);
+  if (fresh.isConnected && name !== "game") window.scrollTo(0, 0);
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.matches("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return; // held keys never grade twice
+  if ($("dialog[open]")) return;
+  const el = e.target instanceof Element ? e.target : document.body;
+  if (el.closest("input, select, textarea, [contenteditable]")) return;
+  if ((e.key === "Enter" || e.key === " ") && el.closest("button, a, summary")) return; // native activation
   if (e.key === "?") { $("#keys").showModal(); return; }
   if (current && current.key) current.key(e);
 });
+
+// ------------------------------------------------------------------ sync indicator
+
+function drawSync() {
+  const el = $("#sync"); if (!el) return;
+  const s = PROG.status, n = s.pending;
+  const last = s.lastSync ? new Date(s.lastSync).toLocaleTimeString() : "never";
+  let [txt, cls, title] = {
+    init: ["sync…", "", "Connecting to the progress server"],
+    syncing: ["syncing…", "", "Syncing study progress"],
+    synced: ["synced ✓", "ok", `Progress is shared with your other devices through this server. Last sync ${last}. ${PROG.events.length} events · this browser: ${PROG.dev}`],
+    local: ["sync: local only", "warn", "This server has no /api/progress (e.g. a plain static server), so progress stays in this browser. Serve with `chess-learning web serve` to sync between devices."],
+    offline: [`sync: offline${n ? ` · ${n} pending` : ""}`, "warn", `Can't reach the server (${s.error || "network"}); progress is kept here and pushed when it is back. Last sync ${last}.`],
+    error: ["sync error", "bad", `${s.error || "error"} · last sync ${last}`],
+  }[s.mode] || ["sync", "", ""];
+  if (s.rejected) { // refused by the server (or known to be refused): kept and applied here, never pushed again
+    const why = Object.entries(s.reasons).sort((a, b) => b[1] - a[1]);
+    txt += ` · ${s.rejected} not synced`;
+    if (cls === "ok") cls = "warn";
+    title += `\n\n${s.rejected} event${s.rejected === 1 ? " stays" : "s stay"} in this browser only (they still count here):\n` +
+      why.slice(0, 6).map(([w, k]) => `• ${w}${k > 1 ? ` (${k})` : ""}`).join("\n") + (why.length > 6 ? `\n• … ${why.length - 6} more reasons` : "");
+  }
+  if (s.storage) { // never hidden by a successful sync: the copy in this browser is behind
+    txt = "sync: local storage error"; cls = "bad";
+    title = `This browser could not save study progress (${s.storage}). It is kept in memory${s.mode === "local" ? "" : " and still pushed to the server"}, ` +
+      `but the saved copy here is behind: free some browser storage, then reload.\n\n${title}`;
+  }
+  el.textContent = txt; el.className = `sync ${cls}`; el.title = title;
+}
 
 async function boot() {
   $("#theme").addEventListener("click", () => {
@@ -766,15 +1039,30 @@ async function boot() {
     localStorage.setItem("cl.theme", document.documentElement.dataset.theme);
   });
   $("#help").addEventListener("click", () => $("#keys").showModal());
+  $("#mastery-rule").textContent = MASTERY_HELP;
   try {
     const [index, pieces] = await Promise.all([getJSON("data/index.json"), getJSON("data/pieces.json")]);
     DATA.index = index; installPieces(pieces);
+    DATA.canon = S.canonicalMap(index.positions);
+    DATA.byId = new Map(index.positions.map((p) => [p.id, p]));
+    DATA.uniq = index.positions.filter((p) => DATA.canon.get(p.id) === p.id);
     $("#who").textContent = `${index.meta.user} · ${index.meta.rating ?? ""}`;
   } catch (err) {
     console.error(err);
     $("#app").innerHTML = `<div class="card"><h2>No data bundle</h2><p>Run <code>uv run chess-learning web serve</code> (it builds <code>web/dist/data</code> first).</p><p class="muted small">${esc(err.message)}</p></div>`;
     return;
   }
+  PROG.load();
+  PROG.onChange((why) => { drawSync(); if (why !== "status" && onProgress) onProgress(why); });
+  addEventListener("storage", (e) => { if (e.key === KEYS.log || e.key === null) PROG.refresh(); }); // another tab wrote
+  drawSync();
+  // wait briefly for the first sync so cards retired on another device are not shown first
+  await Promise.race([PROG.sync(), new Promise((r) => setTimeout(r, 1500))]);
+  const resync = () => { if (!document.hidden) PROG.sync(); };
+  addEventListener("focus", resync);
+  addEventListener("online", resync);
+  document.addEventListener("visibilitychange", () => (document.hidden ? PROG.status.pending && PROG.sync() : resync()));
+  setInterval(resync, 60e3);
   addEventListener("hashchange", route);
   route();
 }

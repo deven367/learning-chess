@@ -1,7 +1,8 @@
 """Static study app: `chess-learning web build` exports a data bundle + the app in web/static; `web serve` serves it.
 
 Bundle layout (all JSON, written to --out, default web/dist):
-  index.html, app.js, app.css      copied from web/static
+  index.html, app.js, app.css,     copied from web/static (app.js imports the study.js / progress.js ES modules)
+  study.js, progress.js
   data/index.json                  stats, top-5, rating series, critical-position summaries (small, loaded first)
   data/games.json                  game list for the game viewer (loaded when the viewer opens)
   data/pieces.json                 piece SVGs, rendered by python-chess (no third-party JS is used)
@@ -17,19 +18,29 @@ Explanations: work/queen_guided.jsonl (the LLM explains Stockfish's move) is pre
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import functools
 import http.server
 import json
+import math
 import os
 import re
+import secrets
 import shutil
 import sys
+import threading
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+try:
+    import fcntl
+except ImportError:  # not POSIX: no cross-process lock (one server per progress file)
+    fcntl = None
 
 import chess
 import chess.svg
@@ -344,10 +355,273 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
     return stats
 
 
+# ---------------------------------------------------------------- study progress (sync between devices)
+#
+# The app records every SRS-changing action (grade, mark learnt, un-retire, legacy import) as an event
+# {eid, id, kind, grade, attempts, hints, ok, ts, dev[, state]}. Card state is derived by replaying events, so the
+# server only has to keep the union of every device's events: append-only, de-duplicated by eid, conflict-free.
+# GET  /api/progress?since=N  -> {store, version, since, events: events[since:]}
+# POST /api/progress {events: [...], since?: N} -> same shape, after adding the valid new events, plus
+#      "added": count and "rejected": [{i, eid, error}] for events that failed the checks (200: the others are kept).
+#      400 only for a bad request as a whole (not JSON, wrong Content-Type, too large, no events list, bad since).
+# `version` is the number of stored events (the log only grows); `store` changes if the file is replaced, which
+# tells clients to fetch everything again.
+
+PROGRESS_DEFAULT = Path(__file__).resolve().parents[1] / "work" / "study_progress.json"
+MAX_BODY = 1 << 20  # bytes per POST
+MAX_EVENTS = 50_000  # events in the store
+EVENT_KINDS = ("grade", "learnt", "unretire", "import")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9:._-]{1,128}")
+_EVENT_KEYS = {"eid", "id", "kind", "grade", "attempts", "hints", "ok", "ts", "dev", "state"}
+_STATE_KEYS = {"ease", "ivl", "reps", "lapses", "due"}
+_TS_MIN = 1_577_836_800_000  # 2020-01-01 in ms: nothing older is a real review
+_TS_AHEAD = 86_400_000  # an event may be at most one day ahead of the server's clock (a far-future ts pins a card)
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def check_event(ev, known_ids: set[str] | None = None, now_ms: int | None = None) -> str | None:
+    """None if `ev` is a well-formed progress event, else why not (mirrors eventError in web/static/study.js)."""
+    if not isinstance(ev, dict):
+        return "event is not an object"
+    extra = set(ev) - _EVENT_KEYS
+    if extra:
+        return f"unknown fields {str(sorted(extra))[:120]}"
+    if not isinstance(ev.get("eid"), str) or not _TOKEN_RE.fullmatch(ev["eid"]):
+        return "bad eid"
+    pid = ev.get("id")
+    if not isinstance(pid, str) or not 0 < len(pid) <= 128:
+        return "bad id"
+    if known_ids is not None and pid not in known_ids:
+        return f"unknown position id {pid[:64]!r}"
+    kind = ev.get("kind")
+    if kind not in EVENT_KINDS:
+        return "bad kind"
+    grade = ev.get("grade")
+    if kind == "grade":
+        if not _is_int(grade) or not 1 <= grade <= 4:
+            return "bad grade"
+    elif grade is not None:
+        return "grade only belongs to kind 'grade'"
+    for k in ("attempts", "hints"):
+        if not _is_int(ev.get(k)) or not 0 <= ev[k] <= 20:
+            return f"bad {k}"
+    if not isinstance(ev.get("ok"), bool):
+        return "bad ok"
+    if not _is_int(ev.get("ts")) or ev["ts"] < _TS_MIN:
+        return "bad ts"
+    if ev["ts"] > (int(time.time() * 1000) if now_ms is None else now_ms) + _TS_AHEAD:
+        return "ts in the future"
+    if not isinstance(ev.get("dev"), str) or not _TOKEN_RE.fullmatch(ev["dev"]):
+        return "bad dev"
+    if "state" in ev:
+        st = ev["state"]
+        if kind != "import" or not isinstance(st, dict) or set(st) - _STATE_KEYS:
+            return "bad state"
+        if not all(_is_num(v) for v in st.values()):
+            return "bad state value"
+    return None
+
+
+class ProgressFileError(Exception):
+    """The progress file exists but is not a readable store. It is never overwritten: the user's progress may be in it."""
+
+
+class ProgressStoreFull(Exception):
+    """Adding the events would exceed MAX_EVENTS."""
+
+
+def _read_store(path: Path) -> tuple[str, list[dict], tuple] | None:
+    """(store id, events, file signature) of a progress file, or None if there is none."""
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise ProgressFileError(e.strerror or str(e)) from e
+    with f:
+        st = os.fstat(f.fileno())
+        raw = f.read()
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
+        raise ProgressFileError(f"not valid JSON ({str(e)[:80]})") from e
+    if not isinstance(data, dict):
+        raise ProgressFileError("not a JSON object")
+    store, events = data.get("store"), data.get("events")
+    if not isinstance(store, str) or not store:
+        raise ProgressFileError("no 'store' id")
+    if not isinstance(events, list):
+        raise ProgressFileError("no 'events' list")
+    out, seen = [], set()
+    for e in events:
+        if isinstance(e, dict) and isinstance(e.get("eid"), str) and e["eid"] not in seen:
+            seen.add(e["eid"])
+            out.append(e)
+    return store, out, (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+class ProgressStore:
+    """The union of all devices' progress events, persisted atomically to one JSON file.
+
+    Several server processes may share the file. Every write holds an exclusive flock on a sidecar lock file, first
+    folds in what is on disk, then replaces the file atomically; reads notice another process's write (the file's
+    inode/size/mtime changed) and fold it in. While the file only grows by such appends, every process sees one order,
+    so a client's `version` index means the same thing whichever process it talks to.
+    """
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.lock_path = self.path.with_name(f".{self.path.name}.lock")
+        self.lock = threading.Lock()
+        self._sig: tuple | None = None  # signature of the file as we last read or wrote it
+        self._dirty = False  # memory holds events the file lacks (after merging a diverged file)
+        try:
+            disk = _read_store(self.path)
+        except ProgressFileError as e:
+            raise SystemExit(f"web: cannot read progress store {self.path}: {e}; move it aside to start fresh") from None
+        if disk is None:
+            self.store_id, self.events = secrets.token_hex(8), []
+        else:
+            self.store_id, self.events, self._sig = disk
+        self.eids = {e["eid"] for e in self.events}
+
+    @contextlib.contextmanager
+    def _flock(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.lock_path, "a") as f:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+    def _disk_changed(self) -> bool:
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            return False  # never written, or moved aside: keep serving memory; the next write creates it again
+        return (st.st_ino, st.st_size, st.st_mtime_ns) != self._sig
+
+    def _refresh(self) -> None:
+        """Fold in what another process wrote since we last read or wrote the file (hold the flock)."""
+        if not self._disk_changed():
+            return
+        disk = _read_store(self.path)
+        if disk is None:
+            return
+        store, events, sig = disk
+        mine = [e["eid"] for e in self.events]
+        if [e["eid"] for e in events[:len(mine)]] == mine:
+            # the file extends what we serve (the normal case): adopt it, store id included
+            self.store_id, self.events, self._sig = store, events, sig
+        else:
+            # the file does not start with our log (replaced, or written by a server without this lock): keep the union
+            # under a new store id, so clients fetch everything again instead of trusting an index into another order
+            on_disk = {e["eid"] for e in events}
+            self.events = events + [e for e in self.events if e["eid"] not in on_disk]
+            self.store_id = secrets.token_hex(8)
+            self._dirty = True
+        self.eids = {e["eid"] for e in self.events}
+
+    def _write(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        data = json.dumps({"format": 1, "store": self.store_id, "events": self.events}, separators=(",", ":"))
+        try:
+            with open(tmp, "w") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        st = os.stat(self.path)
+        self._sig, self._dirty = (st.st_ino, st.st_size, st.st_mtime_ns), False
+
+    def _view(self, since: int) -> dict:
+        n = len(self.events)
+        since = since if 0 <= since <= n else 0
+        return {"store": self.store_id, "version": n, "since": since, "events": self.events[since:]}
+
+    def snapshot(self, since: int = 0) -> dict:
+        with self.lock:
+            if self._disk_changed() or self._dirty:
+                try:
+                    with self._flock():
+                        self._refresh()
+                        if self._dirty:
+                            self._write()
+                except (ProgressFileError, OSError) as e:
+                    sys.stderr.write(f"web: progress store {self.path}: {e}; serving the copy in memory\n")
+            return self._view(since)
+
+    def add(self, events: list[dict], since: int = 0) -> dict:
+        """Union `events` (already validated) into the store; returns the snapshot since `since` plus 'added'."""
+        with self.lock, self._flock():
+            self._refresh()
+            new, seen = [], set()
+            for ev in events:
+                if ev["eid"] not in self.eids and ev["eid"] not in seen:
+                    seen.add(ev["eid"])
+                    new.append(ev)
+            if len(self.events) + len(new) > MAX_EVENTS:
+                raise ProgressStoreFull(f"progress store is full ({MAX_EVENTS} events)")
+            if new or self._dirty:
+                before = self.events
+                self.events = before + new
+                try:
+                    self._write()
+                except OSError:
+                    self.events = before
+                    raise
+                self.eids.update(seen)
+            return {**self._view(since), "added": len(new)}
+
+
+class _KnownIds:
+    """Position ids of the bundle being served, re-read when data/index.json changes (a rebuild while serving)."""
+
+    def __init__(self, directory: Path):
+        self.path = Path(directory) / "data" / "index.json"
+        self.lock = threading.Lock()
+        self.mtime: float | None = None
+        self.ids: set[str] | None = None
+
+    def get(self) -> set[str] | None:
+        try:
+            mtime = self.path.stat().st_mtime
+        except OSError:
+            return None  # no bundle index: fall back to the length check only
+        with self.lock:
+            if mtime != self.mtime:
+                try:
+                    self.ids = {p["id"] for p in json.loads(self.path.read_text()).get("positions", [])}
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    self.ids = None
+                self.mtime = mtime
+            return self.ids
+
+
 # ---------------------------------------------------------------- serve
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
+    API = "/api/progress"
+
+    def __init__(self, *args, progress: ProgressStore | None = None, known: _KnownIds | None = None, **kw):
+        self.progress, self.known = progress, known  # set before super().__init__, which handles the request
+        super().__init__(*args, **kw)
+
     def log_message(self, fmt, *args):  # only log errors
         if args and str(args[1] if len(args) > 1 else "").startswith(("4", "5")):
             sys.stderr.write("web: " + fmt % args + "\n")
@@ -356,22 +630,116 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
+    def _json(self, code: int, obj) -> None:
+        body = json.dumps(obj, separators=(",", ":")).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
-def serve(directory: Path, host: str = "127.0.0.1", port: int = 8765, tries: int = 10) -> None:
-    """Serve the bundle; if the port is taken, say so and try the next few ports."""
-    handler = functools.partial(_Handler, directory=str(directory))
-    for p in range(port, port + tries):
+    def _api_path(self) -> str | None:
+        path = urlsplit(self.path).path
+        return path if path == self.API or path.startswith("/api/") else None
+
+    def do_GET(self):
+        path = self._api_path()
+        if path is None:
+            return super().do_GET()
+        if path != self.API or self.progress is None:
+            return self._json(404, {"error": "not found"})
+        try:
+            since = int(parse_qs(urlsplit(self.path).query).get("since", ["0"])[0])
+        except ValueError:
+            since = 0
+        self._json(200, self.progress.snapshot(since))
+
+    def do_HEAD(self):
+        if self._api_path() is None:
+            return super().do_HEAD()
+        self.send_error(405)
+
+    def do_POST(self):
+        path = self._api_path()
+        if path != self.API or self.progress is None:
+            if path is None:
+                return self.send_error(501, "Unsupported method ('POST')")  # as plain SimpleHTTPRequestHandler
+            return self._json(404, {"error": "not found"})
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            return self._json(403, {"error": "cross-site request"})
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return self._json(400, {"error": "Content-Type must be application/json"})
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            return self._json(400, {"error": "Content-Length required"})
+        if length < 0 or length > MAX_BODY:
+            self.close_connection = True  # do not read the body
+            return self._json(400, {"error": f"body larger than {MAX_BODY} bytes"})
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):  # RecursionError: absurdly deep nesting
+            return self._json(400, {"error": "body is not valid JSON"})
+        if not isinstance(body, dict) or not isinstance(body.get("events"), list):
+            return self._json(400, {"error": "expected {\"events\": [...]}"})
+        events, since = body["events"], body.get("since", 0)
+        if len(events) > MAX_EVENTS:
+            return self._json(400, {"error": f"more than {MAX_EVENTS} events"})
+        if not _is_int(since) or since < 0:
+            return self._json(400, {"error": "bad since"})
+        known = self.known.get() if self.known else None
+        now_ms = int(time.time() * 1000)
+        good, rejected = [], []  # each event is judged on its own: one bad event must not block the rest
+        for i, ev in enumerate(events):
+            why = check_event(ev, known, now_ms)
+            if why is None:
+                good.append(ev)
+            else:
+                eid = ev.get("eid") if isinstance(ev, dict) else None
+                rejected.append({"i": i, "eid": eid[:128] if isinstance(eid, str) else None, "error": why})
+        try:
+            out = self.progress.add(good, since) if good else {**self.progress.snapshot(since), "added": 0}
+        except ProgressStoreFull as e:
+            return self._json(507, {"error": str(e)})
+        except ProgressFileError as e:
+            return self._json(500, {"error": f"could not save progress: the store file is unreadable ({e})"})
+        except OSError as e:
+            return self._json(500, {"error": f"could not save progress: {e.strerror or e}"})
+        self._json(200, {**out, "rejected": rejected})
+
+
+def make_server(directory: Path, host: str = "127.0.0.1", port: int = 8765, tries: int = 10,
+                progress: Path | None = PROGRESS_DEFAULT, strict_port: bool = False) -> http.server.ThreadingHTTPServer:
+    """Bind the static + progress server. Busy port: try the next ones, or with strict_port exit with an error."""
+    store = ProgressStore(progress) if progress is not None else None
+    handler = functools.partial(_Handler, directory=str(directory), progress=store, known=_KnownIds(directory))
+    for p in range(port, port + (1 if strict_port or port == 0 else tries)):
         try:
             httpd = http.server.ThreadingHTTPServer((host, p), handler)
             break
         except OSError as e:
             if e.errno != errno.EADDRINUSE:
                 raise
+            if strict_port:
+                raise SystemExit(f"web: port {p} is in use (--strict-port)") from None
             print(f"web: port {p} is in use, trying {p + 1}", file=sys.stderr)
     else:
         raise SystemExit(f"web: ports {port}-{port + tries - 1} are all in use; pass --port")
+    httpd.progress = store
+    return httpd
+
+
+def serve(directory: Path, host: str = "127.0.0.1", port: int = 8765, tries: int = 10,
+          progress: Path | None = PROGRESS_DEFAULT, strict_port: bool = False) -> None:
+    """Serve the bundle plus /api/progress; if the port is taken, say so and try the next few ports."""
+    httpd = make_server(directory, host, port, tries, progress, strict_port)
     with httpd:
+        h, p = httpd.server_address[:2]
         print(f"web: serving {directory} at http://{host}:{p}/  (Ctrl-C to stop)", flush=True)
+        if progress is not None:
+            print(f"web: study progress synced via {progress} ({len(httpd.progress.events)} events)", flush=True)
         try:
             httpd.serve_forever()
         except KeyboardInterrupt:

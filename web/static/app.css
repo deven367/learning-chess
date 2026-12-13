@@ -199,6 +199,7 @@ tr.click:hover td { background: var(--surface-2); }
 .grades .again { border-color: var(--blunder); }
 .grades .good { border-color: var(--good); }
 .filters { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1rem; }
+.filters select { max-width: 10rem; }
 .filters label { font-size: .8rem; color: var(--ink-2); display: flex; flex-direction: column; gap: .1rem; }
 .progress { display: flex; gap: 1rem; font-size: .9rem; flex-wrap: wrap; }
 .progress b { font-variant-numeric: tabular-nums; }
@@ -264,3 +265,53 @@ td.num { white-space: nowrap; }
 details.full > summary { font-weight: 600; }
 details.full[open] > summary { margin-bottom: .6rem; }
 td.hintcell { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: .88rem; }
+
+/* trainer flow: next puzzle, secondary grades, skip, retry, sessions, mastery, sync */
+.sync { font-size: .78rem; color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: .05rem .55rem; white-space: nowrap; cursor: help; }
+.sync.ok { color: var(--good); border-color: currentColor; }
+.sync.warn { color: var(--warn); border-color: currentColor; }
+.sync.bad { color: var(--blunder); border-color: currentColor; }
+button.big { font-size: 1.05rem; padding: .6rem 1.2rem; }
+button.big kbd, button.primary kbd { background: rgba(255, 255, 255, .18); border-color: rgba(255, 255, 255, .35); color: inherit; }
+button.mini { font-size: .76rem; padding: .05rem .45rem; border-radius: 6px; }
+button.skip { color: var(--ink-2); }
+.next-row { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; margin-top: .9rem; }
+.grade-row .grades button { background: var(--surface-2); font-size: .88rem; }
+.grade-row .grades button:hover { background: var(--surface); }
+.grades .easy { border-color: var(--accent); }
+.info { cursor: help; border-bottom: 1px dotted var(--ink-2); }
+.saved { margin-top: .9rem; padding: .55rem .75rem; border-radius: 8px; background: var(--good-soft); }
+.saved b { color: var(--good); }
+.mastered-note { margin: .4rem 0; }
+.board .arrow.wrong { fill: #2f7ed8; opacity: .38; }
+.linectl { display: inline-flex; align-items: center; gap: .4rem; }
+.linectl[hidden] { display: none; }
+.chk input { margin: 0 .3rem 0 0; vertical-align: -2px; }
+.sessbar { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; margin: -.4rem 0 .9rem; font-size: .9rem; }
+.sessbar:empty { display: none; }
+.sessbar .segs { display: inline-flex; gap: 3px; }
+.sessbar .segs i { width: 18px; height: 7px; border-radius: 3px; background: var(--line); }
+.sessbar .segs i.cur { background: var(--accent); }
+.sessbar .segs i.clean { background: var(--good); }
+.sessbar .segs i.hints { background: var(--warn); }
+.sessbar .segs i.missed { background: var(--blunder); }
+.sessbar .segs i.learnt { background: var(--accent); opacity: .6; }
+.sessbar .segs i.skipped, .sessbar .segs i.else { background: var(--axis); }
+.summary .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: .5rem; margin: .6rem 0 .9rem; }
+.summary .stat { background: var(--surface-2); border-radius: 8px; padding: .5rem .7rem; border-left: 4px solid var(--line); }
+.summary .stat .v { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.summary .stat .l { font-size: .8rem; color: var(--ink-2); }
+.summary .stat.st-clean { border-left-color: var(--good); }
+.summary .stat.st-hints { border-left-color: var(--warn); }
+.summary .stat.st-missed { border-left-color: var(--blunder); }
+.summary .stat.st-mastered { border-left-color: var(--accent); }
+.studykpi { display: contents; }
+.kpi.study { grid-column: span 2; }
+.kpi.study .v { font-size: 1.15rem; line-height: 1.9rem; }
+.kpi.study .v span { font-size: 1.6rem; }
+.mbar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: .25rem 0 .3rem; }
+.mbar i { display: block; height: 100%; background: var(--good); }
+td.studycell { white-space: nowrap; }
+.keys th { padding: .5rem .6rem .15rem; border: 0; }
+dialog .rule { max-width: 34rem; }
+@media (max-width: 600px) { .kpi.study { grid-column: span 1; } .sessbar .segs { display: none; } }
