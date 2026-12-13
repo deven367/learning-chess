@@ -12,3 +12,4 @@ __pycache__/
 bin/
 models/
 *.safetensors
+/web/dist/

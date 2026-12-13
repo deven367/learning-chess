@@ -82,6 +82,24 @@ def cmd_all(args):
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
 
 
+def cmd_web(args):
+    """Build the static study app bundle; `serve` also starts a local web server."""
+    from .web import build_bundle, serve
+
+    out = Path(args.out)
+    if args.action == "build" or not args.no_build or not (out / "data" / "index.json").exists():
+        user, games = _games(args)
+        guided = Path(args.guided) if args.guided else None
+        unguided = Path(args.queen) if args.queen else None
+        st = build_bundle(user, games, Path(args.work), out, guided, unguided, args.max, args.workers)
+        print(f"web build: {out}/ ({st['reviewed']} reviewed games, {st['positions']} positions: "
+              f"{st['guided']} guided, {st['unguided']} unguided explanations) in {st['seconds']:.1f}s")
+        for name, size in st["sizes"].items():
+            print(f"  {name:<28} {size / 1024:>9.1f} KiB")
+    if args.action == "serve":
+        serve(out, args.host, args.port)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="chess-learning", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -109,6 +127,24 @@ def main(argv=None):
                               ("report", cmd_report, [common, ex, rp]), ("all", cmd_all, [common, rv, ex, rp])):
         sp = sub.add_parser(name, parents=parents, help=fn.__doc__)
         sp.set_defaults(func=fn)
+    web_common = argparse.ArgumentParser(add_help=False)
+    for a in ("--user", "--data", "--work", "--time-class", "--last", "--since"):
+        act = next(x for x in common._actions if a in x.option_strings)
+        web_common.add_argument(a, default=act.default, type=act.type, help=act.help)
+    web_common.add_argument("--out", default="web/dist", help="bundle output dir")
+    web_common.add_argument("--guided", default="work/queen_guided.jsonl",
+                            help="LLM explanations of Stockfish's move (preferred when present)")
+    web_common.add_argument("--queen", default="work/queen_outputs.jsonl", help="unguided LLM output (fallback)")
+    web_common.add_argument("--max", type=int, default=300, help="positions when critical_positions.jsonl is missing")
+    web_common.add_argument("--workers", type=int, help="analysis processes (default: all CPUs)")
+    wp = sub.add_parser("web", help=cmd_web.__doc__)
+    wsub = wp.add_subparsers(dest="action", required=True)
+    wsub.add_parser("build", parents=[web_common], help="export the data bundle + app to --out")
+    ws = wsub.add_parser("serve", parents=[web_common], help="build, then serve --out over HTTP")
+    ws.add_argument("--host", default="127.0.0.1")
+    ws.add_argument("--port", type=int, default=8765)
+    ws.add_argument("--no-build", action="store_true", help="serve the existing bundle without rebuilding")
+    wp.set_defaults(func=cmd_web, no_build=False)
     args = p.parse_args(argv)
     args.func(args)
 

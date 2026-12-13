@@ -1,0 +1,360 @@
+"""Static study app: `chess-learning web build` exports a data bundle + the app in web/static; `web serve` serves it.
+
+Bundle layout (all JSON, written to --out, default web/dist):
+  index.html, app.js, app.css      copied from web/static
+  data/index.json                  stats, top-5, rating series, critical-position summaries (small, loaded first)
+  data/games.json                  game list for the game viewer (loaded when the viewer opens)
+  data/pieces.json                 piece SVGs, rendered by python-chess (no third-party JS is used)
+  data/games/<uuid>.json           one game: moves, FENs, evals, win%, plus full detail of its critical positions
+
+Explanations: work/queen_guided.jsonl (the LLM explains Stockfish's move) is preferred; work/queen_outputs.jsonl
+(the model's own pick) is the fallback; with neither the app is Stockfish-only.
+"""
+
+from __future__ import annotations
+
+import errno
+import functools
+import http.server
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+
+import chess
+import chess.svg
+
+from .analysis import GameAnalysis, analyze_game, fmt_eval
+from .engine import load_review
+from .extract import critical_positions, read_jsonl
+from .games import GameRecord, opening_family
+from .report import (
+    conversion_stats,
+    ending_stats,
+    opening_stats,
+    phase_stats,
+    tactic_stats,
+    time_stats,
+    top_fixes,
+    _queen_line,
+)
+
+STATIC = Path(__file__).resolve().parents[1] / "web" / "static"
+SECTION_RE = re.compile(r"^(ANALYSIS|BEST_MOVE|CRITICAL_LINE|PROMISING_MOVES|EVALUATION):[ \t]*", re.M)
+SECTIONS = ("analysis", "best_move", "critical_line", "promising_moves", "evaluation")
+
+
+# ---------------------------------------------------------------- analysis (parallel: ~50 s serial for 2.5k games)
+
+
+def _analyze_one(game: GameRecord, work: str) -> GameAnalysis | None:
+    rev = load_review(Path(work), game.uuid)
+    if rev is None:
+        return None
+    try:
+        return analyze_game(game, rev)
+    except ValueError:
+        return None
+
+
+def analyze_all(games: list[GameRecord], work: Path, workers: int | None = None) -> list[GameAnalysis]:
+    workers = workers or os.cpu_count() or 1
+    if workers <= 1 or len(games) < 50:
+        res = [_analyze_one(g, str(work)) for g in games]
+    else:
+        with ProcessPoolExecutor(workers) as ex:
+            res = list(ex.map(_analyze_one, games, [str(work)] * len(games), chunksize=16))
+    return [ga for ga in res if ga is not None]
+
+
+# ---------------------------------------------------------------- explanations
+
+
+def split_sections(text: str) -> dict[str, str]:
+    """'ANALYSIS: ... BEST_MOVE: ... EVALUATION: ...' -> {analysis, best_move, ...}; untagged text is analysis."""
+    out: dict[str, str] = {}
+    parts = SECTION_RE.split(text or "")
+    if parts[0].strip():
+        out["analysis"] = parts[0].strip()
+    for key, body in zip(parts[1::2], parts[2::2]):
+        out[key.lower()] = body.strip()
+    return out
+
+
+def mentions_move(text: str, uci: str, san: str | None) -> bool:
+    """Does a paragraph discuss this move? Matches 'h6-d6', 'h6 takes black rook d6' or the SAN token."""
+    if not text or not uci:
+        return False
+    fr, to = uci[:2], uci[2:4]
+    if re.search(rf"\b{fr}(?:-| takes (?:\w+ ){{0,3}}){to}\b", text):
+        return True
+    if san:
+        core = san.rstrip("+#")
+        return re.search(rf"(?<![\w]){re.escape(core)}(?![\w])", text) is not None
+    return False
+
+
+def _paragraphs(text: str, played_uci: str, played_san: str) -> list[dict]:
+    paras = [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    return [{"text": p, "played": mentions_move(p, played_uci, played_san)} for p in paras]
+
+
+def explanation(rec: dict, guided: dict | None, unguided: dict | None) -> dict | None:
+    """Normalise a model record for the app. Guided wins; 'none' match means Stockfish-only (no prose)."""
+    if guided and not guided.get("error"):
+        match = guided.get("match") or "none"
+        if match == "none":
+            return {"source": "guided", "match": "none", "samples_tried": guided.get("samples_tried")}
+        secs = guided.get("sections_san") or guided.get("sections") or split_sections(guided.get("text", ""))
+        out = {
+            "source": "guided", "match": match,
+            "label": "Why Stockfish's move works" + (" (model explained a close alternative)" if match == "near" else ""),
+            "explained_san": guided.get("explained_san") or guided.get("target_san"),
+            "agrees": True,
+            "mentions_played": bool(guided.get("mentions_played")),
+            "model_line": list(guided.get("critical_line_san") or []),
+            "method": guided.get("method"),
+        }
+    elif unguided and not unguided.get("error") and unguided.get("text"):
+        secs = split_sections(unguided["text"])
+        quci = unguided.get("best_move_uci")
+        line = _queen_line(rec["fen"], unguided.get("critical_line"))
+        out = {
+            "source": "unguided", "match": None,
+            "label": "Model's own pick — may disagree with Stockfish",
+            "explained_san": unguided.get("best_move_san") or quci,
+            "explained_uci": quci,
+            "agrees": bool(quci) and quci == rec.get("best_uci"),
+            "picks_played": bool(quci) and quci == rec.get("played_uci"),
+            "model_line": line.split() if line else [],
+        }
+    else:
+        return None
+    out["analysis"] = _paragraphs(secs.get("analysis", ""), rec["played_uci"], rec["played_san"])
+    out["mentions_played"] = out.get("mentions_played") or any(p["played"] for p in out["analysis"])
+    for k in SECTIONS[1:]:
+        out[k] = (secs.get(k) or "").strip()
+    return out
+
+
+# ---------------------------------------------------------------- bundle pieces
+
+
+def _line_fens(fen: str, sans: list[str]) -> tuple[list[str], list[str]]:
+    board, fens, ucis = chess.Board(fen), [], []
+    for san in sans:
+        try:
+            mv = board.parse_san(san)
+        except ValueError:
+            break
+        ucis.append(mv.uci())
+        board.push(mv)
+        fens.append(board.fen())
+    return ucis, fens
+
+
+def position_detail(rec: dict, guided: dict | None, unguided: dict | None) -> dict:
+    board = chess.Board(rec["fen"])
+    pv_uci, pv_fens = _line_fens(rec["fen"], rec.get("pv_san") or [])
+    after = board.copy(stack=False)
+    after.push(chess.Move.from_uci(rec["played_uci"]))
+    keep = ("id", "fen", "game_url", "date", "color", "move_number", "played_san", "played_uci", "best_san", "best_uci",
+            "pv_san", "eval_before", "eval_after", "win_prob_before", "win_prob_after", "win_prob_loss",
+            "classification", "phase", "tags", "opening", "clock_seconds", "rating", "opponent_rating", "priority")
+    d = {k: rec.get(k) for k in keep}
+    d.update({
+        "uuid": rec["id"].rsplit(":", 1)[0], "ply": int(rec["id"].rsplit(":", 1)[1]),
+        "legal": {m.uci(): board.san(m) for m in board.legal_moves},
+        "pv_uci": pv_uci, "pv_fens": pv_fens, "played_fen": after.fen(),
+        "explain": explanation(rec, guided, unguided),
+    })
+    return d
+
+
+def position_summary(d: dict) -> dict:
+    ex = d["explain"]
+    keep = ("id", "uuid", "ply", "fen", "date", "color", "move_number", "played_san", "best_san", "eval_before",
+            "eval_after", "win_prob_before", "win_prob_after", "win_prob_loss", "classification", "phase", "tags",
+            "opening", "priority")
+    s = {k: d[k] for k in keep}
+    s["family"] = opening_family(d["opening"] or "Unknown")
+    s["explain"] = None if ex is None else ex["source"] + ("" if ex["source"] == "unguided" else f":{ex['match']}")
+    return s
+
+
+def game_file(g: GameRecord, ga: GameAnalysis | None, positions: dict[int, dict]) -> dict:
+    out = {"uuid": g.uuid, "url": g.url, "date": g.date, "color": g.color, "rating": g.rating, "opp": g.opp_name,
+           "opp_rating": g.opp_rating, "result": g.outcome, "how": g.how, "opening": g.opening,
+           "time_control": g.time_control, "reviewed": ga is not None,
+           "positions": {str(k): v for k, v in sorted(positions.items())}}
+    player = chess.WHITE if g.color == "white" else chess.BLACK
+    if ga is None:  # critical position without a local review: still show the moves
+        board, fens, sans, ucis = chess.Board(g.initial_fen), [], [], []
+        for mv in g.moves_and_clocks[0]:
+            fens.append(board.fen())
+            sans.append(board.san(mv))
+            ucis.append(mv.uci())
+            board.push(mv)
+        fens.append(board.fen())
+        out.update(fens=fens, san=sans, uci=ucis)
+        return out
+    ms = ga.moves
+    out.update(
+        fens=ga.fens, san=[m.san for m in ms], uci=[m.uci for m in ms],
+        ev=[fmt_eval(m.cp_before, player) for m in ms] + [fmt_eval(ms[-1].cp_after, player) if ms else "+0.00"],
+        wp=[round(x, 1) for x in ga.player_wp],
+        cls=[m.cls for m in ms], drop=[round(m.drop, 1) for m in ms],
+        best_san=[m.best_san for m in ms], best_uci=[m.best_uci for m in ms],
+        pv=[m.pv_san[:6] if m.cls else None for m in ms],
+        clock=[m.clock_before for m in ms],
+    )
+    return out
+
+
+def _rating_series(games: list[GameRecord]) -> list[list]:
+    by_day: dict[str, int] = {}
+    for g in games:
+        by_day[g.date] = g.rating
+    return [[d, r] for d, r in by_day.items()]
+
+
+def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis], positions: list[dict],
+                sources: dict) -> dict:
+    by_uuid = {ga.game.uuid: ga for ga in analyses}
+    openings = {c: opening_stats(games, by_uuid, c) for c in ("white", "black")}
+    phases = [dict(zip(("phase", "moves", "inaccuracy", "mistake", "blunder", "avg_drop"), r)) for r in phase_stats(analyses)]
+    cs = conversion_stats(analyses)
+    thrown = sorted(cs.pop("thrown"), key=lambda ga: -ga.game.end_time)[:12]
+    cs["thrown_games"] = [{"uuid": ga.game.uuid, "date": ga.game.date, "result": ga.game.outcome,
+                           "opening": ga.game.opening, "opp_rating": ga.game.opp_rating} for ga in thrown]
+    end = ending_stats(games)
+    end = {k: dict(v.most_common()) if isinstance(v, Counter) else v for k, v in end.items()}
+    pm = [m for ga in analyses for m in ga.player_moves]
+    cls = Counter(m.cls for m in pm)
+    tm = time_stats(analyses)
+    last = games[-1] if games else None
+    peak = max(games, key=lambda g: g.rating) if games else None
+    return {
+        "meta": {
+            "user": user, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+            "games": len(games), "reviewed": len(analyses), "positions": len(positions),
+            "rating": last.rating if last else None, "rating_date": last.date if last else None,
+            "peak": peak.rating if peak else None, "peak_date": peak.date if peak else None, "target": 1500,
+            "player_moves": len(pm), "per100": {k: round(100 * cls[k] / len(pm), 2) if pm else 0
+                                                for k in ("inaccuracy", "mistake", "blunder")},
+            "explanations": sources,
+        },
+        "rating": _rating_series(games),
+        "top5": top_fixes(games, analyses, openings) if analyses else [],
+        "phases": phases,
+        "openings": {c: [{**r, "score": round(r["score"], 3), "deficit": round(r["deficit"], 2),
+                          "err100": None if r["err100"] is None else round(r["err100"], 1)} for r in rows[:15]]
+                     for c, rows in openings.items()},
+        "time": {**tm, "spent_by_phase": {k: round(v, 1) for k, v in tm["spent_by_phase"].items()}},
+        "conversion": cs,
+        "tactics": tactic_stats(analyses),
+        "endings": end,
+        "positions": [position_summary(p) for p in positions],
+    }
+
+
+def pieces() -> dict[str, str]:
+    """Piece artwork from python-chess (cburnett set), as standalone SVG strings keyed 'wK', 'bQ', ..."""
+    out = {}
+    for sym in "PNBRQKpnbrqk":
+        p = chess.Piece.from_symbol(sym)
+        out[("w" if p.color else "b") + sym.upper()] = chess.svg.piece(p)
+    return out
+
+
+def _write(path: Path, obj) -> int:
+    data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+    path.write_text(data)
+    return len(data.encode())
+
+
+def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guided_path: Path | None = None,
+                 unguided_path: Path | None = None, max_positions: int = 300, workers: int | None = None,
+                 log=print) -> dict:
+    t0 = time.perf_counter()
+    work, out = Path(work), Path(out)
+    analyses = analyze_all(games, work, workers)
+    log(f"web: analysed {len(analyses)}/{len(games)} games in {time.perf_counter() - t0:.1f}s")
+    crit = read_jsonl(work / "critical_positions.jsonl") or critical_positions(analyses)[:max_positions]
+    guided = {r["id"]: r for r in read_jsonl(guided_path) if "id" in r} if guided_path else {}
+    unguided = {r["id"]: r for r in read_jsonl(unguided_path) if "id" in r} if unguided_path else {}
+    sources = {"guided": len(guided), "unguided": len(unguided),
+               "guided_file": str(guided_path) if guided else None, "unguided_file": str(unguided_path) if unguided else None}
+
+    details = [position_detail(r, guided.get(r["id"]), unguided.get(r["id"])) for r in crit]
+    by_game: dict[str, dict[int, dict]] = {}
+    for d in details:
+        by_game.setdefault(d["uuid"], {})[d["ply"]] = d
+    ga_by = {ga.game.uuid: ga for ga in analyses}
+    g_by = {g.uuid: g for g in games}
+
+    data = out / "data"
+    if data.exists():
+        shutil.rmtree(data)
+    (data / "games").mkdir(parents=True)
+    if STATIC.is_dir():
+        shutil.copytree(STATIC, out, dirs_exist_ok=True)
+
+    sizes = {"index.json": _write(data / "index.json", build_index(user, games, analyses, details, sources)),
+             "pieces.json": _write(data / "pieces.json", pieces())}
+    listing, game_bytes = [], 0
+    for uuid in sorted(set(ga_by) | (set(by_game) & set(g_by)), key=lambda u: -g_by[u].end_time):
+        g, ga = g_by[uuid], ga_by.get(uuid)
+        game_bytes += _write(data / "games" / f"{uuid}.json", game_file(g, ga, by_game.get(uuid, {})))
+        pm = ga.player_moves if ga else []
+        listing.append({"uuid": uuid, "date": g.date, "color": g.color, "opp": g.opp_name, "opp_rating": g.opp_rating,
+                        "rating": g.rating, "result": g.outcome, "how": g.how, "opening": g.opening,
+                        "reviewed": ga is not None, "mistakes": sum(m.cls == "mistake" for m in pm),
+                        "blunders": sum(m.cls == "blunder" for m in pm), "positions": len(by_game.get(uuid, {}))})
+    sizes["games.json"] = _write(data / "games.json", listing)
+    sizes[f"games/*.json ({len(listing)} files)"] = game_bytes
+    stats = {"games": len(games), "reviewed": len(analyses), "positions": len(details), "game_files": len(listing),
+             "guided": sum(1 for d in details if d["explain"] and d["explain"]["source"] == "guided"),
+             "unguided": sum(1 for d in details if d["explain"] and d["explain"]["source"] == "unguided"),
+             "sizes": sizes, "seconds": time.perf_counter() - t0}
+    return stats
+
+
+# ---------------------------------------------------------------- serve
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # only log errors
+        if args and str(args[1] if len(args) > 1 else "").startswith(("4", "5")):
+            sys.stderr.write("web: " + fmt % args + "\n")
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+
+def serve(directory: Path, host: str = "127.0.0.1", port: int = 8765, tries: int = 10) -> None:
+    """Serve the bundle; if the port is taken, say so and try the next few ports."""
+    handler = functools.partial(_Handler, directory=str(directory))
+    for p in range(port, port + tries):
+        try:
+            httpd = http.server.ThreadingHTTPServer((host, p), handler)
+            break
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+            print(f"web: port {p} is in use, trying {p + 1}", file=sys.stderr)
+    else:
+        raise SystemExit(f"web: ports {port}-{port + tries - 1} are all in use; pass --port")
+    with httpd:
+        print(f"web: serving {directory} at http://{host}:{p}/  (Ctrl-C to stop)", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            print("\nweb: stopped")

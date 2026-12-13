@@ -1,0 +1,160 @@
+"""Study-app bundle export on the fixture archives with a fake (deterministic, Stockfish-free) review cache."""
+
+import json
+from pathlib import Path
+
+import chess
+import pytest
+
+from chess_learning.cli import main
+from chess_learning.games import load_games
+from chess_learning.web import build_bundle, explanation, mentions_move, split_sections
+
+FIXTURES = Path(__file__).parent / "fixtures" / "data"
+USER = "martin9987"
+
+
+def fake_review(game) -> dict:
+    """Evals swing +-300 cp every 7 plies (so both sides blunder); the 'best' move is the first other legal move."""
+    moves, _ = game.moves_and_clocks
+    board = chess.Board(game.initial_fen)
+    evals, pvs = [], []
+    for i in range(len(moves) + 1):
+        evals.append(300 if (i // 7) % 2 == 0 else -300)
+        if i < len(moves):
+            other = sorted((m for m in board.legal_moves if m != moves[i]), key=lambda m: m.uci())
+            pvs.append([other[0].uci()] if other else [])
+            board.push(moves[i])
+        else:
+            pvs.append([])
+    return {"uuid": game.uuid, "settings": {"depth": 1}, "evals": evals, "pvs": pvs}
+
+
+def fake_guided(rec: dict, match: str) -> dict:
+    """A queen_guided.jsonl record (the LLM explaining Stockfish's move), per the guided-output contract."""
+    explained = rec["best_san"] if match != "none" else None
+    analysis = (f"{rec['best_san']} keeps the position together.\n\n"
+                f"The alternative {rec['played_san']} is worse because it drops material.")
+    sections_san = {"analysis": analysis, "best_move": rec["best_san"], "critical_line": " ".join(rec["pv_san"]),
+                    "promising_moves": f"{rec['best_san']} {rec['played_san']}", "evaluation": "White is up a whole rook."}
+    return {**rec, "target_uci": rec["best_uci"], "target_san": rec["best_san"], "match": match,
+            "explained_uci": rec["best_uci"] if explained else None, "explained_san": explained, "samples_tried": 4,
+            "method": "forced_prefix", "mentions_played": match != "none", "sections": sections_san,
+            "sections_san": sections_san, "critical_line_san": list(rec["pv_san"]),
+            "text": "ANALYSIS:\n" + analysis, "raw_text": "<raw>"}
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("web")
+    games = load_games(FIXTURES / USER / "archives", USER)
+    (tmp / "work" / "review").mkdir(parents=True)
+    for g in games:
+        (tmp / "work" / "review" / f"{g.uuid}.json").write_text(json.dumps(fake_review(g)))
+    return tmp, games
+
+
+def _load(out: Path, name: str):
+    return json.loads((out / "data" / name).read_text())
+
+
+def test_bundle_without_queen(setup):
+    tmp, games = setup
+    out = tmp / "plain"
+    st = build_bundle(USER, games, tmp / "work", out, None, None, workers=1)
+    assert st["reviewed"] == len(games) == 18 and st["positions"] > 0 and st["guided"] == st["unguided"] == 0
+    assert (out / "index.html").exists() and (out / "app.js").exists() and (out / "app.css").exists()
+    idx = _load(out, "index.json")
+    assert set(idx) >= {"meta", "rating", "top5", "phases", "openings", "time", "conversion", "tactics", "endings", "positions"}
+    assert idx["meta"]["user"] == USER and idx["meta"]["reviewed"] == 18
+    assert [p["phase"] for p in idx["phases"]] == ["opening", "middlegame", "endgame"]
+    assert idx["top5"] and all({"title", "points", "evidence", "advice"} <= set(f) for f in idx["top5"])
+    assert idx["rating"] == sorted(idx["rating"])
+    assert all(p["explain"] is None and p["family"] for p in idx["positions"])
+    # the index stays small: no per-move history or prose in it
+    assert "history" not in idx["positions"][0] and "legal" not in idx["positions"][0]
+    assert len(_load(out, "pieces.json")) == 12
+
+    listing = _load(out, "games.json")
+    assert len(listing) == 18 and listing[0]["date"] >= listing[-1]["date"]
+    for row in listing:
+        g = _load(out, f"games/{row['uuid']}.json")
+        n = len(g["san"])
+        assert len(g["fens"]) == len(g["wp"]) == len(g["ev"]) == n + 1 and len(g["cls"]) == n
+        assert row["positions"] == len(g["positions"])
+        for ply, d in g["positions"].items():
+            assert d["fen"] == g["fens"][int(ply)] and d["played_uci"] == g["uci"][int(ply)]
+            assert d["played_uci"] in d["legal"] and (d["best_uci"] is None or d["best_uci"] in d["legal"])
+            assert len(d["pv_fens"]) == len(d["pv_uci"]) == len(d["pv_san"])
+            assert d["explain"] is None
+
+
+def test_guided_preferred_over_unguided(setup, tmp_path):
+    tmp, games = setup
+    base = _load(tmp / "plain", "index.json")["positions"]
+    assert len(base) >= 4
+    recs = []
+    for s in base[:4]:
+        recs.append(_load(tmp / "plain", f"games/{s['uuid']}.json")["positions"][str(s["ply"])])
+    a, b, c, e = recs
+    guided = [fake_guided(a, "exact"), fake_guided(b, "none"), {"id": e["id"], "error": "timeout"}]
+    other = next(u for u in c["legal"] if u not in (c["best_uci"], c["played_uci"]))
+    unguided = [
+        {"id": r["id"], "best_move_uci": r["played_uci"], "best_move_san": r["played_san"], "move_source": "best_move",
+         "text": f"ANALYSIS:\nYou should play it.\n\nBEST_MOVE: x\nEVALUATION: equal", "critical_line": {"legal_steps": []}}
+        for r in (a, b, e)
+    ] + [{"id": c["id"], "best_move_uci": other, "best_move_san": c["legal"][other], "move_source": "best_move",
+          "text": "ANALYSIS:\nSome prose.\nEVALUATION: winning", "critical_line": {"legal_steps": [{"uci": other}]}}]
+    gpath, upath = tmp_path / "queen_guided.jsonl", tmp_path / "queen_outputs.jsonl"
+    gpath.write_text("".join(json.dumps(r) + "\n" for r in guided))
+    upath.write_text("".join(json.dumps(r) + "\n" for r in unguided) + '{"id": "torn')
+    out = tmp_path / "dist"
+    st = build_bundle(USER, games, tmp / "work", out, gpath, upath, workers=1)
+    assert st["guided"] == 2 and st["unguided"] == 2
+
+    def detail(r):
+        return _load(out, f"games/{r['uuid']}.json")["positions"][str(r["ply"])]["explain"]
+
+    ga = detail(a)  # guided exact wins over the unguided record for the same id
+    assert ga["source"] == "guided" and ga["match"] == "exact" and ga["explained_san"] == a["best_san"]
+    assert ga["label"] == "Why Stockfish's move works" and ga["evaluation"] == "White is up a whole rook."
+    assert [p["played"] for p in ga["analysis"]] == [False, True] and ga["mentions_played"]
+    assert ga["model_line"] == a["pv_san"]
+    gb = detail(b)  # 'none' -> Stockfish-only, no prose
+    assert gb["source"] == "guided" and gb["match"] == "none" and "analysis" not in gb
+    gc = detail(c)  # unguided fallback, model disagrees
+    assert gc["source"] == "unguided" and not gc["agrees"] and not gc["picks_played"]
+    assert gc["label"].startswith("Model's own pick") and gc["model_line"] == [c["legal"][other]]
+    assert gc["evaluation"] == "winning"
+    ge = detail(e)  # guided error record -> falls back to unguided, which picks the played move
+    assert ge["source"] == "unguided" and ge["picks_played"]
+    summaries = {p["id"]: p["explain"] for p in _load(out, "index.json")["positions"]}
+    assert summaries[a["id"]] == "guided:exact" and summaries[b["id"]] == "guided:none"
+    assert summaries[c["id"]] == "unguided"
+    if len(base) > 4:  # no model record at all -> Stockfish-only
+        assert summaries[base[4]["id"]] is None
+    meta = _load(out, "index.json")["meta"]["explanations"]
+    assert meta["guided"] == 3 and meta["unguided"] == 4  # records in each file, error rows included
+
+
+def test_cli_web_build_missing_queen_files(setup, capsys):
+    tmp, _ = setup
+    out = tmp / "cli"
+    main(["web", "build", "--data", str(FIXTURES), "--work", str(tmp / "work"), "--out", str(out), "--workers", "1",
+          "--guided", str(tmp / "nope.jsonl"), "--queen", str(tmp / "nope2.jsonl")])
+    text = capsys.readouterr().out
+    assert "0 guided, 0 unguided" in text and "index.json" in text
+    assert (out / "data" / "index.json").exists()
+
+
+def test_section_parsing_and_move_mentions():
+    s = split_sections("ANALYSIS:\nPara one.\n\nPara two.\nBEST_MOVE: white king d5-e6\nEVALUATION: up 3 pawns")
+    assert s == {"analysis": "Para one.\n\nPara two.", "best_move": "white king d5-e6", "evaluation": "up 3 pawns"}
+    assert mentions_move("The alternative 1...white rook h6-d6 is inferior.", "h6d6", "Rd6")
+    assert mentions_move("2.black rook d8 takes white rook d6, eliminating", "d8d6", "Rxd6")
+    assert mentions_move("After Rxd6+ the game is over", "d8d6", "Rxd6+")
+    assert not mentions_move("white king d5-e6 activates the king", "h6d6", "Rd6")
+    assert not mentions_move("Qd6 is strong", "h6d6", "Rd6")
+    rec = {"fen": chess.STARTING_FEN, "played_uci": "e2e4", "played_san": "e4", "best_uci": "d2d4"}
+    assert explanation(rec, None, None) is None
+    assert explanation(rec, None, {"id": "x", "error": "bad"}) is None
