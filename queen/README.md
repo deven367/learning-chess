@@ -69,11 +69,21 @@ To check an env:
 ```bash
 srun -A cogneuroai -p general --gres=gpu:L40S:1 --time=00:10:00 zsh -c \
   'queen/qpython.sh -c "import torch; print(torch.version.cuda, torch.cuda.is_available())"'
-uv pip list --project queen | grep -i cu13    # must print nothing
+uv pip list --python queen/.venv/bin/python | grep -i cu13    # must print nothing
 ```
 
-The first line must print `12.9 True`. If a dependency change needs a new lock, run
-`uv lock --project queen` and confirm the second command still prints nothing.
+The first line must print `12.9 True`. Use `--python`, not `--project`, with `uv pip list`:
+uv 0.9 on lair ignores `--project` there and lists some other interpreter. `setup_lair.sh`
+runs the same checks and also fails if any shared library in the venv links a `.so.13`
+CUDA library. If a dependency change needs a new lock, run `uv lock --project queen` and
+rerun `setup_lair.sh`.
+
+Checked against the old cu130 + cuda-compat env on 2026-12-12 (L40S, driver 570.195.03):
+`sample_positions.jsonl` (8) and the 128-position throughput file gave byte-identical
+`raw_text` and the same `best_move_uci` for all 136 positions. In a paired run on one
+lair-g2 GPU with `--chunk 128 --max-num-seqs 128`, alternating the two envs, cu129 did
+250.2 and 252.0 pos/min, and cu130 did 243.1 and 238.1. A cu129 run on a busier node
+(lair-g3) did 192.4 pos/min, so compare throughput only within one node.
 
 ## Single position (upstream `infer.py`)
 
