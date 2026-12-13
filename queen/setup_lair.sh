@@ -80,5 +80,26 @@ else
   echo "[setup] requirements already synced"
 fi
 
-"$PY" -c 'import torch, vllm, transformers, chess; print("[setup] torch", torch.__version__, "cuda", torch.version.cuda, "| vllm", vllm.__version__, "| transformers", transformers.__version__, "| cuda available:", torch.cuda.is_available())'
+# 6. CUDA forward compatibility. The pinned wheels are cu130 (need driver >= 580); lair's
+#    nodes run 570.x (CUDA 12.8). NVIDIA's cuda-compat package ships a newer user-space
+#    libcuda that datacenter GPUs (L40S, H100) can use on an older kernel driver. It is
+#    unpacked (no root) into $DIR/cuda-compat; queen/qpython.sh puts it on LD_LIBRARY_PATH.
+COMPAT_DEB="cuda-compat-13-0_580.95.05-0ubuntu1_amd64.deb"
+COMPAT_URL="https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/$COMPAT_DEB"
+COMPAT_DIR="$DIR/cuda-compat"
+export QUEEN_MODEL_DIR="$DIR"   # for qpython.sh
+DRV="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 || true)"
+if [ -n "$DRV" ] && [ "${DRV%%.*}" -lt 580 ] && [ ! -e "$COMPAT_DIR/libcuda.so.1" ]; then
+  echo "[setup] driver $DRV < 580: installing $COMPAT_DEB into $COMPAT_DIR"
+  TMP="$(mktemp -d "${XDG_CACHE_HOME:-/tmp}/queen-compat.XXXXXX")"
+  curl -fsSL -o "$TMP/$COMPAT_DEB" "$COMPAT_URL"
+  dpkg-deb -x "$TMP/$COMPAT_DEB" "$TMP/x"
+  mkdir -p "$COMPAT_DIR"
+  cp -a "$TMP"/x/usr/local/cuda-*/compat/. "$COMPAT_DIR/"
+  rm -rf "$TMP"
+fi
+[ -e "$COMPAT_DIR/libcuda.so.1" ] && echo "[setup] cuda-compat: $(ls "$COMPAT_DIR" | tr '\n' ' ')"
+
+"$(dirname "$0")/qpython.sh" -c 'import torch; ok = torch.cuda.is_available(); print("[setup] torch", torch.__version__, "cuda", torch.version.cuda, "| cuda available:", ok); x = torch.ones(1024, 1024, device="cuda", dtype=torch.bfloat16) if ok else None; print("[setup] bf16 matmul ok:", float((x @ x)[0, 0]) == 1024.0 if ok else "skipped (no GPU)")'
+"$(dirname "$0")/qpython.sh" -c 'import vllm, transformers, chess; print("[setup] vllm", vllm.__version__, "| transformers", transformers.__version__, "| chess", chess.__version__)'
 echo "[setup] done"

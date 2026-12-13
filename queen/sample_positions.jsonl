@@ -1,0 +1,8 @@
+{"id": "start", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "history": [], "note": "opening: start position, white to move"}
+{"id": "italian-b", "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3", "history": [], "note": "opening: Italian, black to move (validation FEN)"}
+{"id": "ruy-hist", "fen": "r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4", "history": ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2", "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2", "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"], "note": "opening with 6-ply history (Ruy Lopez 3...a6), white to move"}
+{"id": "scholar-threat", "fen": "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3", "history": [], "note": "tactic: black must parry Qxf7#"}
+{"id": "legal-mate", "fen": "r2qkb1r/pp2nppp/3p4/2pNN1B1/2BnP3/3P4/PPP2PPP/R2bK2R w KQkq - 1 1", "history": [], "note": "tactical middlegame: queen hanging on d1, knights on d5/e5, white to move"}
+{"id": "greek-gift", "fen": "rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 1 7", "history": [], "note": "middlegame: French-type structure, kingside attack setup, white to move"}
+{"id": "lucena", "fen": "1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1", "history": [], "note": "endgame: Lucena rook endgame, white to move"}
+{"id": "kp-opposition-b", "fen": "8/8/8/4k3/8/4K3/4P3/8 b - - 0 1", "history": [], "note": "endgame: K+P vs K opposition, black to move"}
