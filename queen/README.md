@@ -221,7 +221,51 @@ Bad input lines get `error` instead; so do lines whose `best_uci` is missing or 
 - `request_seed`: the first native sample uses `batch_explain.py`'s seed. Every other
   sample hashes `<id>#<method><i>` into the key.
 
-FULL_RUN_PLACEHOLDER
+### Full run: 300 critical positions
+
+Job 239124 used one L40S on lair-g3, the default schedule, temperature 0.6 and
+`--max-num-seqs 128`. Measured on 2026-12-12.
+
+| `match` | Count | Note |
+|---|---|---|
+| exact | **297** (99.0%) | 290 from `prompt_hint`, 7 from `best_of_k` |
+| near | 1 | Explains Kg6 for target d5; the win% gap is 0.05 |
+| none | 2 | Qxf2 and a6. Neither was matched in 20 samples. a6 (depth-13 input) is not in depth-16 Stockfish's top 3. |
+
+| Metric | Value |
+|---|---|
+| `mentions_played` | 210 / 300 |
+| Samples per position | Mean 10.05; histogram {4: 171, 12: 31, 20: 98} |
+| Generations | 3,016, 2.18 M tokens, 3,199 tok/s |
+| Model load | 73.8 s |
+| Generate | 682 s, **26.4 positions/min** |
+| Job wall-clock | 778 s |
+| Rerun (resume) | `processed 0`, 3 s |
+
+- **The cost goes to chasing the played move, not to matching Stockfish.** Stage 1 alone
+  (4 hinted samples) already gives an exact sample in almost every position. The 12 and
+  20 sample counts are positions whose exact samples never mention the player's move.
+  `--until exact` stops at the first exact sample. It needs about 4 samples per position
+  and runs about 2.5 times faster, at the cost of fewer explanations that mention the
+  played move.
+- The pilot run, without early stop, took 228 s to generate 960 samples.
+- About 85% of the model's move phrases replay legally to SAN.
+- `--rebuild` re-derives `text`, `sections`, `sections_san` and `critical_line_san` from
+  `raw_text` without a GPU, for example after a parser change:
+
+  ```bash
+  srun -A cogneuroai -p general --cpus-per-task=2 --mem=8G --time=00:10:00 \
+    zsh -c 'queen/qpython.sh queen/guided_explain.py --rebuild --output work/queen_guided.jsonl'
+  ```
+
+**Caveats.**
+
+- The explanation now argues for the right move, but its variations and its EVALUATION
+  prose are still unverified model text.
+- The example record's critical line reads `Ke6 R8xd4 Rh8#`: the model gives the
+  opponent a reply that allows mate and does not notice the mate. `critical_line_san`
+  stops at the mate.
+- Show Stockfish's eval next to the explanation, not the model's number.
 
 ## Measured on lair
 
