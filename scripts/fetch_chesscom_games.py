@@ -20,6 +20,7 @@ exponential backoff on 429/5xx/network errors.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -68,13 +69,22 @@ def http_get(url: str) -> bytes:
                     wait = max(wait, float(ra))
             else:
                 raise FetchError(f"HTTP {e.code} for {url}") from e
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError,
+                http.client.HTTPException) as e:
             last = e
         if attempt < MAX_ATTEMPTS - 1:
             print(f"  retry {attempt + 1}/{MAX_ATTEMPTS - 1} in {wait:.0f}s "
                   f"({last}) {url}", file=sys.stderr)
             time.sleep(wait)
     raise FetchError(f"giving up on {url} after {MAX_ATTEMPTS} attempts: {last}")
+
+
+def month_complete(path: Path, ym: str) -> bool:
+    """True if the file was written after month `ym` ended (+1 day grace for late
+    indexing), i.e. it cannot still be missing games from that month."""
+    y, m = map(int, ym.split("-"))
+    end = datetime(y + (m == 12), m % 12 + 1, 1, tzinfo=timezone.utc)
+    return path.stat().st_mtime >= end.timestamp() + 86400
 
 
 def atomic_write(path: Path, data: bytes) -> None:
@@ -142,7 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.since and ym < args.since:
             continue
         path = arch_dir / f"{ym}.json"
-        if path.exists() and not args.force and ym not in always:
+        if (path.exists() and not args.force and ym not in always
+                and month_complete(path, ym)):
             skipped.append(ym)
             continue
         try:

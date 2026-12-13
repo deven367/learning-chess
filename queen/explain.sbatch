@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Batch-explain chess positions with queen_pawn-8 on one L40S.
 #   cd /data/user/demistry/chess-learning
+#   mkdir -p work/logs   # Slurm opens --output before the script runs
 #   sbatch queen/explain.sbatch <in.jsonl> <out.jsonl> [extra batch_explain.py args...]
 # Relative paths resolve against the submit directory. Rerunning resumes (skips done ids).
 # H100 fallback: sbatch --gres=gpu:H100:1 -w lair-g1 queen/explain.sbatch ...

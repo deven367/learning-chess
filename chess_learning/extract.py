@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -68,8 +69,17 @@ def write_jsonl(records: list[dict], path: Path) -> None:
 def read_jsonl(path: Path) -> list[dict]:
     if not path or not Path(path).exists():
         return []
+    out = []
     with open(path) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        lines = [ln for ln in f if ln.strip()]
+    for i, line in enumerate(lines):
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            if i != len(lines) - 1:
+                raise
+            print(f"warning: skipping torn last line of {path}", file=sys.stderr)
+    return out
 
 
 def write_puzzles(records: list[dict], pgn_path: Path, csv_path: Path) -> None:

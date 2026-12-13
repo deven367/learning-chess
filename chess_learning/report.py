@@ -168,6 +168,9 @@ ADVICE = {
     "endgame": ("Endgame technique",
                 "Practise basic endgames (king activity, passed pawns, rook endings) - many decisive errors came "
                 "with few pieces left."),
+    "middlegame": ("Middlegame calculation",
+                   "Most decisive errors came between move 13 and the endgame: before each move list the "
+                   "opponent's forcing replies (checks, captures, threats) and calculate them one move deeper."),
     "opening": ("Opening play",
                 "Decisive errors already in the first 12 moves: learn the main ideas and traps of your 2-3 main "
                 "openings rather than more lines."),
@@ -198,7 +201,7 @@ def top_fixes(games: list[GameRecord], analyses: list[GameAnalysis], openings: d
             cats.add("hasty")
         if max(after_own_moves(ga)) >= WIN_WP:
             cats.add("convert")
-        if err and err.phase in ("endgame", "opening"):
+        if err:
             cats.add(err.phase)
         for c in cats:
             lost_pts[c] += pts
@@ -218,6 +221,8 @@ def top_fixes(games: list[GameRecord], analyses: list[GameAnalysis], openings: d
                    f"({cs['winning_drawn']} drawn, {cs['winning_lost']} lost)",
         "endgame": f"the decisive error of {counts['endgame']}/{non_won} non-won games came in the endgame; blunders per 100 moves: "
                    f"endgame {ph['endgame'][4]} vs opening {ph['opening'][4]}, middlegame {ph['middlegame'][4]}",
+        "middlegame": f"the decisive error of {counts['middlegame']}/{non_won} non-won games came in the middlegame; "
+                      f"blunders per 100 moves: middlegame {ph['middlegame'][4]} vs endgame {ph['endgame'][4]}",
         "opening": f"the decisive error of {counts['opening']}/{non_won} non-won games came by move 12; opening blunders per 100 moves: "
                    f"{ph['opening'][4]}",
     }
@@ -236,6 +241,27 @@ def top_fixes(games: list[GameRecord], analyses: list[GameAnalysis], openings: d
     out.sort(key=lambda r: -r["points"])
     return out[:5]
 
+
+
+def _queen_line(fen: str, cl) -> str:
+    """queen's critical_line is a dict with legal_steps[*].uci; render it as SAN from `fen`."""
+    if isinstance(cl, str):
+        return cl
+    if isinstance(cl, list):
+        return " ".join(map(str, cl))
+    if not isinstance(cl, dict):
+        return ""
+    board, sans = chess.Board(fen), []
+    for step in cl.get("legal_steps") or []:
+        try:
+            mv = chess.Move.from_uci(step["uci"])
+        except (KeyError, TypeError, ValueError):
+            break
+        if mv not in board.legal_moves:
+            break
+        sans.append(board.san(mv))
+        board.push(mv)
+    return " ".join(sans)
 
 # ---------------------------------------------------------------- markdown
 
@@ -270,18 +296,22 @@ def study_section(critical: list[dict], queen: dict[str, dict], n: int) -> str:
                   f"- Stockfish: **{r['best_san']}** — line: {' '.join(r['pv_san'])}",
                   f"- Tags: {', '.join(r['tags'])} · clock {_clock(r['clock_seconds'])} · [game]({r['game_url']})"]
         q = queen.get(r["id"])
-        if q:
-            qmove = q.get("best_move_san") or q.get("best_move_uci") or "?"
-            if q.get("best_move_uci") == r["best_uci"]:
-                flag = "agrees with Stockfish"
-            elif q.get("best_move_uci") == r["played_uci"]:
-                flag = "⚠ suggests the move you actually played — Stockfish disagrees"
+        if q and not q.get("error"):
+            quci = q.get("best_move_uci")
+            if not quci:
+                parts.append(f"- Model ({q.get('move_source', 'queen')}): no legal move parsed")
             else:
-                flag = f"⚠ disagrees with Stockfish ({r['best_san']})"
-            parts.append(f"- Model ({q.get('move_source', 'queen')}): **{qmove}** — {flag}")
-            if q.get("critical_line"):
-                line = q["critical_line"]
-                parts.append(f"- Model line: {' '.join(line) if isinstance(line, list) else line}")
+                qmove = q.get("best_move_san") or quci
+                if quci == r["best_uci"]:
+                    flag = "agrees with Stockfish"
+                elif quci == r["played_uci"]:
+                    flag = "⚠ suggests the move you actually played — Stockfish disagrees"
+                else:
+                    flag = f"⚠ disagrees with Stockfish ({r['best_san']})"
+                parts.append(f"- Model ({q.get('move_source', 'queen')}): **{qmove}** — {flag}")
+            line = _queen_line(r["fen"], q.get("critical_line"))
+            if line:
+                parts.append(f"- Model line: {line}")
             if q.get("text"):
                 parts += ["", "> " + q["text"].strip().replace("\n", "\n> ")]
         parts.append("")

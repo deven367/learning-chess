@@ -101,18 +101,27 @@ def test_report_with_queen(run, tmp_path):
     other = next(m for m in chess.Board(recs[0]["fen"]).legal_moves if m.uci() != recs[0]["best_uci"])
     queen = [
         {"id": recs[0]["id"], "best_move_uci": other.uci(), "best_move_san": chess.Board(recs[0]["fen"]).san(other),
-         "text": "The knight is undefended.", "critical_line": "1. x", "move_source": "queen"},
+         "text": "The knight is undefended.", "move_source": "best_move",
+         # real queen_pawn-8 shape: a dict whose legal_steps carry UCI moves
+         "critical_line": {"line": "<tok>", "parsed_move_count": 1, "illegal_at": None, "terminal": None,
+                           "legal_steps": [{"ply": 1, "fen": recs[0]["fen"], "uci": other.uci(), "token_text": "<tok>"}]}},
         {"id": "unknown:1", "best_move_uci": "e2e4", "best_move_san": "e4", "text": "ignored", "critical_line": "", "move_source": "queen"},
     ]
     if len(recs) > 1:
         queen.append({"id": recs[1]["id"], "best_move_uci": recs[1]["best_uci"], "best_move_san": recs[1]["best_san"],
                       "text": "Take the pawn.", "critical_line": [], "move_source": "queen"})
     qpath = tmp_path / "queen_outputs.jsonl"
-    qpath.write_text("".join(json.dumps(q) + "\n" for q in queen))
+    if len(recs) > 2:  # an error record must not render as a disagreement
+        queen.append({"id": recs[2]["id"], "fen": recs[2]["fen"], "error": "invalid FEN"})
+    # torn last line (job still writing) must be skipped, not crash
+    qpath.write_text("".join(json.dumps(q) + "\n" for q in queen) + '{"id": "torn", "te')
     out = tmp_path / "out"
     main(["report", *args[:4], "--out", str(out), "--queen", str(qpath)])
     md = (out / "report.md").read_text()
     assert "The knight is undefended." in md and "⚠" in md
+    san = chess.Board(recs[0]["fen"]).san(other)
+    assert f"- Model line: {san}" in md and "legal_steps" not in md and "'line'" not in md
+    assert md.count("Model (") == len(recs[:2])
     if len(recs) > 1:
         assert "agrees with Stockfish" in md
     # a missing queen file degrades gracefully
