@@ -1,0 +1,74 @@
+# Weekly refresh
+
+`chess-learning refresh` keeps the insights current with one command: it fetches new chess.com games, Stockfish-reviews only the games without a cache entry, recomputes the recurring patterns, rebuilds the report and publishes the outputs.
+
+```bash
+uv run chess-learning refresh                       # user martin9987, rapid, depth 13, half the CPUs, publish to web/dist
+uv run chess-learning refresh --no-fetch --workers 4 --publish /tmp/dist --quiet
+```
+
+## Options
+
+`--user`, `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
+
+## Behaviour
+
+- **Steps, in order:** `scripts/fetch_chesscom_games.py` (incremental) → `review` (new games only) → `patterns` → `report` (adds `--queen work/queen_outputs.jsonl` when that file exists) → publish.
+- **Failures.** A failing step prints `refresh: FAILED at step '<name>'` and exits 1 without running later steps. A fetch network failure only warns: refresh continues with the games on disk and records `fetch_failed` in `insights.json`.
+- **It never runs `extract`, `hints` or `web build`.** The trainer's position deck is frozen, because rebuilding it would reshuffle the deck and orphan study progress. `report` keeps reading the existing `work/critical_positions.jsonl`.
+- **Idempotent and cheap.** With no new games nothing is re-reviewed. The patterns step reuses `work/patterns_cache/`, and the report step re-reads the cached reviews (about a minute on 2,455 games).
+- **No overlap.** `work/.refresh.lock` is held with `flock`; a second run prints `already running` and exits 0.
+- **Low priority.** The process and its Stockfish children run at `nice 10` (`--nice 0` to disable).
+- **Atomic publish.** Each file is written to a temp name and renamed, so the web server never serves half a file.
+
+## Published files
+
+Written under `--publish`:
+
+| file | content |
+| --- | --- |
+| `data/patterns.json` | copy of `work/patterns.json` |
+| `data/insights.json` | tiny summary for a dashboard widget (below) |
+| `report.html` | copy of `reports/out/report.html` |
+| `patterns.html` | `reports/out/patterns.md` as a standalone, phone-friendly page (light/dark) |
+
+### `data/insights.json`
+
+`schema_version` 1; keys are stable.
+
+```json
+{
+  "schema_version": 1,
+  "generated": "2026-12-13T17:00:00Z",   // UTC time of this refresh
+  "as_of": "2026-12-12",                  // date of the newest game in the patterns
+  "user": "martin9987", "time_class": "rapid",
+  "rating": 1280,                          // current rating of that time class (stats.json), null if unknown
+  "peak": 1414,                            // best rating of that time class
+  "games_reviewed": 2455,                  // games behind the patterns
+  "new_games_this_run": 0,                 // games downloaded by this run (0 with --no-fetch)
+  "top": [                                 // up to 3 repeated patterns, worst first
+    {"name": "Hung a piece", "occurrences": 457, "games": 421, "points_per_100": 8.92,
+     "trend": "flat",                      // up | down | flat (last 90 days vs before)
+     "arrow": "→",
+     "themes": ["Hanging Piece"],          // chess.com puzzle themes to practise
+     "habit": "Blunder check before you let go: ..."}
+  ],
+  "last_refresh_status": "ok",             // ok | fetch_failed | failed: <step>
+  "status_detail": null                    // error text when the status is not ok
+}
+```
+
+If a later step fails, the previous `insights.json` is kept but its `last_refresh_status` becomes `failed: <step>`.
+
+## systemd user units
+
+The units in `deploy/systemd/` run `refresh --quiet` from `~/projects/chess-learning/.venv` every Monday at 06:00 (`Persistent=true` catches up after downtime; up to 15 minutes of random delay), at `Nice=10` with idle I/O priority. The service has a 2 h timeout, because the first run over a few thousand new games is the worst case; a weekly delta takes a minute or two.
+
+```bash
+uv sync                                                   # creates .venv/bin/chess-learning
+systemctl --user link  $PWD/deploy/systemd/learning-chess-refresh.service $PWD/deploy/systemd/learning-chess-refresh.timer
+systemctl --user enable --now learning-chess-refresh.timer
+systemctl --user list-timers learning-chess-refresh.timer
+systemctl --user start learning-chess-refresh.service     # run it now
+journalctl --user -u learning-chess-refresh.service -e    # last run's summary
+```
