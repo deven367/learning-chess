@@ -1,4 +1,4 @@
-# chess-learning
+# learning-chess
 
 Tools to help chess.com user `martin9987` cross 1500 rapid (current ~1280, peak 1414).
 
@@ -28,8 +28,8 @@ Locally, or on any lair compute node, always inside the project's uv venv:
 uv sync
 uv run python scripts/fetch_chesscom_games.py martin9987 --out data   # writes data/martin9987/
 bash scripts/get_stockfish.sh
-uv run chess-learning all --workers 12 --max 300                      # all rapid games
-# outputs: reports/out/report.{md,html}, reports/out/puzzles.{pgn,csv}, work/critical_positions.jsonl
+uv run chess-learning all --workers 12 --max 300                      # all rapid games: review -> extract -> hints -> report
+# outputs: reports/out/report.{md,html}, reports/out/puzzles.{pgn,csv}, work/critical_positions.jsonl, work/hints.jsonl
 ```
 
 To add LLM explanations on lair (one L40S, about 250 positions/min with `--max-num-seqs 128`):
@@ -47,17 +47,24 @@ A local web app to see and study your analysed games. Stockfish picks the move; 
 ```bash
 uv run chess-learning web serve          # builds web/dist, then serves http://127.0.0.1:8765/
 uv run chess-learning web build          # just export the bundle (static files, open with any web server)
+uv run chess-learning hints              # (re)generate the progressive hints: work/hints.jsonl (Stockfish d18, ~minutes)
 ```
 
 - **Dashboard:** rating trend, Top 5 fixes (each links to matching trainer positions), errors by phase, openings with weak ones flagged, time-management and conversion stats.
-- **Trainer:** one critical position at a time from your colour's side. Drag or click your move. It is correct only if it matches Stockfish's move. The bundle has engine numbers only for the best move and your game move, so other tries can't be scored. The reveal shows Stockfish's move (green arrow), your game move (red arrow) with its win% drop, a stepper for the Stockfish line, and the LLM explanation. Paragraphs about your move are highlighted. Grade yourself again/hard/good/easy for spaced repetition, stored in your browser's localStorage. Filters: phase, tag, opening, type, colour, explanation.
-- **Positions:** a searchable, filterable list that opens the same study view (`#/pos/<id>`, `?reveal=1` or `?move=<uci>` for deep links).
+- **Trainer:** one critical position at a time from your colour's side. Drag or click your move. It is correct only if it matches Stockfish's move. The bundle has engine numbers only for the best move and your game move, so other tries can't be scored.
+  - **Progressive hints, before the answer.** A compact Hints strip reveals one level per press (<kbd>H</kbd> or the button): (1) a nudge question, (2) the opponent's threat (skipped when there is none; "You are in check" when you are), (3) theme chips such as Fork or Defend, (4) which piece to move, which also highlights that piece's square. Then <kbd>Space</kbd> / "Show answer".
+  - **Concise answer card, after reveal.** Stockfish's move in large type, a one-line idea (≤12 words), the outcome ("wins a rook, +6.7"), and "Your move: Rd6? …Rxd6+! and +5.5 drops to -5.5" in red. Numbers on the card come from the depth-18 hint run and are labelled "Stockfish d18"; the position header and win-chance numbers come from the depth-13 review, so they can differ slightly. Below it: the Stockfish line stepper (green arrow = Stockfish, red = your game move) and the old long LLM explanation, now a collapsed "Full model analysis (long, may contain errors)" block. Whether it is open is remembered in localStorage (default closed; open when the bundle has no hints). The model's own evaluation stays greyed inside it.
+  - **Grading.** The grading row says how many hints you used ("Solved with 2 hints") and highlights a suggested grade: solved with 0 hints → Easy, 1–2 → Good, 3+ → Hard, not solved → Again. It never grades for you; press <kbd>1</kbd>–<kbd>4</kbd> or click. Grades drive spaced repetition, stored in your browser's localStorage.
+  - Filters: phase, tag, opening, type, colour, theme, explanation.
+- **Positions:** a searchable, filterable list with a one-line hint column (the answer idea, or the themes) that opens the same study view (`#/pos/<id>`, `?reveal=1` or `?move=<uci>` for deep links).
 - **Games:** every reviewed game, with its move list, board and win% graph. Your mistakes are marked on the graph. Click one to jump there and see its study position.
 - **Keys:** <kbd>←</kbd>/<kbd>→</kbd> moves or Stockfish line, <kbd>Space</kbd> reveal, <kbd>H</kbd> hint, <kbd>1</kbd>–<kbd>4</kbd> grade, <kbd>F</kbd> flip, <kbd>?</kbd> help.
 
+Hints come from `work/hints.jsonl` (`chess-learning hints` reads `work/critical_positions.jsonl`, runs Stockfish at `--depth 18` with `--workers N`, caches in `work/hints_cache/`, and takes its one-line ideas from the guided/unguided LLM files when present, else from rules). `web build` merges them by id (ids with no matching position are ignored) and prints how many positions have hints. Without the file the app still works: the Hint key just highlights the piece to move and the answer card shows Stockfish's move and eval.
+
 Explanations come from `work/queen_guided.jsonl` when it exists. There the LLM explains Stockfish's move ("Why Stockfish's move works"), and a `none` match shows Stockfish only. Otherwise they come from `work/queen_outputs.jsonl`, labelled "model's own pick, may disagree", with a check of whether it matches Stockfish. With neither file the app is Stockfish-only. The model's own evaluation sentence is shown greyed out next to Stockfish's number, because it is often wrong.
 
-The build needs the review cache in `work/review/` (`chess-learning review`, or rsync it from lair). It takes about 10 s for 2,500 games and writes about 25 MB, mostly per-game files that load only when opened. The first page load is about 200 KB. It uses no Node and no CDN, and the app is plain HTML/CSS/JS. Piece artwork comes from python-chess (`chess.svg`, Colin M.L. Burnett's set) at build time. If the port is taken, `serve` tries the next free one. Pass `--port`, `--host`, `--out` or `--no-build` to change that behaviour.
+The build needs the review cache in `work/review/` (`chess-learning review`, or rsync it from lair). It takes about 10 s for 2,500 games and writes about 25 MB, mostly per-game files that load only when opened. The first page load is about 200 KB. It uses no Node and no CDN, and the app is plain HTML/CSS/JS. Piece artwork comes from python-chess (`chess.svg`, Colin M.L. Burnett's set) at build time. If the port is taken, `serve` tries the next free one. Pass `--port`, `--host`, `--out`, `--hints` or `--no-build` to change that behaviour.
 
 ## Using the output
 

@@ -305,6 +305,22 @@ function explainHtml(d) {
   return `<div class="explain ${ex.source}">${head}${paras}${note}${line}${prom}${evalNote}</div>`;
 }
 
+// ------------------------------------------------------------------ progressive hints
+
+const GRADES = ["again", "hard", "good", "easy"];
+const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
+const HINT_DEPTH = 18; // `chess-learning hints` default depth; hints.jsonl rows don't record it
+// Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
+function hintLevels(h) {
+  if (!h) return [];
+  const L = [];
+  if (h.nudge) L.push({ k: "nudge", label: "Nudge", html: esc(h.nudge) });
+  if (h.threat && h.threat.text) L.push({ k: "threat", label: "Threat", html: esc(h.threat.text) });
+  if (h.themes && h.themes.length) L.push({ k: "themes", label: "Theme", html: h.themes.map((t) => `<span class="chip theme">${esc(t)}</span>`).join("") });
+  if (h.piece) L.push({ k: "piece", label: "Piece", html: esc(h.piece) });
+  return L;
+}
+
 // ------------------------------------------------------------------ position study (trainer + single position)
 
 async function mountStudy(slot, summary, opts = {}) {
@@ -319,7 +335,17 @@ async function mountStudy(slot, summary, opts = {}) {
       <div class="legend"></div></div><div class="panel"></div></div>`;
   const svg = boardEl(); $(".bslot", root).appendChild(svg);
   const board = new Board(svg, d.color);
-  const st = { revealed: false, you: null, step: 0, hint: false, graded: null };
+  const st = { revealed: false, you: null, step: 0, hint: false, graded: null, nh: 0 };
+  const levels = hintLevels(d.hints); // progressive hints available for this position (empty without work/hints.jsonl)
+  const hintsUsed = () => (levels.length ? st.nh : st.hint ? 1 : 0);
+  const solved = () => !!st.you && st.you === d.best_uci;
+  function nextHint() {
+    if (st.revealed) return;
+    if (!levels.length) st.hint = true; // legacy: highlight the piece to move
+    else if (st.nh < levels.length) { st.nh++; if (levels[st.nh - 1].k === "piece") st.hint = true; }
+    else return;
+    drawPanel(); drawBoard();
+  }
   const prevMove = d.ply > 0 && g.uci ? g.uci[d.ply - 1] : null;
   const side = cap(d.color);
 
@@ -364,31 +390,70 @@ async function mountStudy(slot, summary, opts = {}) {
         <div class="facts"><div class="fact"><div class="l">Stockfish eval</div><div class="v">${esc(d.eval_before)}</div></div>
         <div class="fact"><div class="l">Your win chance</div><div class="v">${pct(d.win_prob_before)}</div></div>
         <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${d.classification}">${esc(d.classification)}</span></div></div></div>
-        <p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or reveal.</p>
-        <div class="boardbar"><button data-a="hint">Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Reveal <kbd>Space</kbd></button></div></div>`;
+        ${hintStrip()}</div>`;
     } else {
       const pv = d.pv_san.map((s, i) => {
         const ply = d.ply + i, num = ply % 2 === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}.</span>` : i === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}…</span>` : "";
         return `${num}<button data-step="${i + 1}">${esc(s)}</button>`;
       }).join("");
-      const grades = opts.grade !== false ? `<div class="grades">${[["again", 1], ["hard", 2], ["good", 3], ["easy", 4]].map(([n, k]) =>
-        `<button class="${n}" data-g="${k}"><span>${k} · ${cap(n)}</span><small>${SRS.label(d.id, k)}</small></button>`).join("")}</div>` : "";
-      P.innerHTML = `<div class="card">${verdict()}${ctx}
-        <div class="facts"><div class="fact"><div class="l">Stockfish</div><div class="v">${esc(d.best_san)} <span class="muted small">${esc(d.eval_before)}</span></div></div>
-        <div class="fact"><div class="l">You played</div><div class="v" style="color:var(--blunder)">${esc(d.played_san)} <span class="muted small">${esc(d.eval_after)}</span></div></div>
-        <div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div></div>
-        <h3>Stockfish line <span class="muted small">(◀ ▶ or ← → to play it)</span></h3>
+      const hasEx = d.explain && !(d.explain.source === "guided" && d.explain.match === "none");
+      const pref = store.get(FULL_KEY, null), open = pref ?? !d.hints; // without hints the prose is the only explanation
+      const full = hasEx
+        ? `<details class="card full" ${open ? "open" : ""}><summary>Full model analysis <span class="muted">(long, may contain errors)</span></summary>${explainHtml(d)}</details>`
+        : `<div class="card">${explainHtml(d)}</div>`;
+      P.innerHTML = `${answerCard()}
+        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ or ← → to play it)</span></h3>
         <div class="pv"><button data-step="0">start</button>${pv}</div>
-        <div class="small">${tags}</div>${links}${grades}
-        ${st.graded ? `<p class="muted small">Saved: next review in ${esc(st.graded)}.</p>` : ""}</div>
-        <div class="card">${explainHtml(d)}</div>`;
+        <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
+        <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div></div>
+        ${ctx}<div class="small">${tags}</div>${links}</div>${full}`;
     }
   }
+  function hintStrip() {
+    if (!levels.length) {
+      return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or reveal.</p>
+        <div class="boardbar"><button data-a="hint">Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Reveal <kbd>Space</kbd></button></div>`;
+    }
+    const shown = levels.slice(0, st.nh).map((l) => `<li class="hint-${l.k}"><span class="hl">${l.label}</span><span class="hv">${l.html}</span></li>`).join("");
+    const dots = levels.map((_, i) => `<i class="${i < st.nh ? "on" : ""}"></i>`).join("");
+    const done = st.nh >= levels.length;
+    return `<div class="hints"><div class="hints-head"><b>Hints</b><span class="dots" title="${st.nh} of ${levels.length} hints used">${dots}</span>
+        <span class="muted small">${st.nh ? `${st.nh} of ${levels.length}` : "try it first, then peek one at a time"}</span></div>
+      ${shown ? `<ul class="hint-list">${shown}</ul>` : ""}
+      <div class="boardbar"><button data-a="hint" ${done ? "disabled" : ""}>${done ? "No more hints" : `Hint ${st.nh + 1}/${levels.length} · ${levels[st.nh].label.toLowerCase()}`} <kbd>H</kbd></button>
+      <button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button></div></div>`;
+  }
+  function answerCard() {
+    const h = d.hints, n = hintsUsed();
+    const idea = h?.answer?.idea ? `<p class="ans-idea">${esc(cap(h.answer.idea))}</p>` : "";
+    const nums = h?.outcome ? `${esc(h.outcome)} <span class="src" title="Hint numbers come from a depth-18 Stockfish run; the review numbers lower down are depth 13">Stockfish d${HINT_DEPTH}</span>` : `${esc(d.eval_before)} <span class="src">review d13</span>`;
+    let why;
+    if (h?.why_not) {
+      const wn = h.why_not.trim(), tok = wn.split(/\s+/)[0], rest = wn.slice(tok.length).trim();
+      why = tok.replace(/[?!+#]+$/, "") === d.played_san.replace(/[?!+#]+$/, "") ? `<b>${esc(tok)}</b> ${esc(rest)}` : `<b>${esc(d.played_san)}</b> — ${esc(wn)}`;
+    } else why = `<b>${esc(d.played_san)}</b> <span class="muted">${esc(d.eval_after)}, −${Math.round(d.win_prob_loss)} win%</span>`;
+    let grades = "";
+    if (opts.grade !== false) {
+      const sg = suggestGrade();
+      const who = who0();
+      const used = n === 0 ? "without hints" : `with ${n} hint${n === 1 ? "" : "s"}`;
+      grades = `<div class="grade-row"><div class="gr-head"><b>${who} ${used}</b><span class="muted small">suggested: ${cap(GRADES[sg - 1])} — you choose</span></div>
+        <div class="grades">${GRADES.map((nm, i) => `<button class="${nm} ${i + 1 === sg ? "suggest" : ""}" data-g="${i + 1}"><span>${i + 1} · ${cap(nm)}</span><small>${SRS.label(d.id, i + 1)}</small></button>`).join("")}</div>
+        ${st.graded ? `<p class="muted small">Saved: next review in ${esc(st.graded)}.</p>` : ""}</div>`;
+    } else if (n) grades = `<p class="muted small">${who0()} with ${n} hint${n === 1 ? "" : "s"}.</p>`;
+    return `<div class="card answer">${st.you ? verdict() : ""}
+      <div class="ans"><span class="ans-san">${esc(d.best_san)}</span><span class="ans-nums">${nums}</span></div>${idea}
+      <p class="ans-why">Your move: ${why}</p>${grades}</div>`;
+  }
+  const who0 = () => (!st.you ? "Revealed" : solved() ? "Solved" : "Missed");
+  // 0 hints → Easy, 1–2 → Good, 3+ → Hard; not solved → Again. A suggestion only: nothing is graded automatically.
+  function suggestGrade() { if (!solved()) return 1; const n = hintsUsed(); return n === 0 ? 4 : n <= 2 ? 3 : 2; }
+  root.addEventListener("toggle", (e) => { if (e.target.matches("details.full")) store.set(FULL_KEY, e.target.open); }, true);
   root.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.step != null) stepTo(+b.dataset.step);
     else if (b.dataset.g) grade(+b.dataset.g);
-    else ({ prev: () => stepTo(st.step - 1), next: () => stepTo(st.step + 1), flip: () => board.flip(), reveal, hint: () => { st.hint = true; drawBoard(); } }[b.dataset.a] || (() => {}))();
+    else ({ prev: () => stepTo(st.step - 1), next: () => stepTo(st.step + 1), flip: () => board.flip(), reveal, hint: nextHint }[b.dataset.a] || (() => {}))();
   });
   function grade(k) {
     if (!st.revealed) return;
@@ -405,7 +470,7 @@ async function mountStudy(slot, summary, opts = {}) {
       else if (e.key === "ArrowRight") stepTo(st.step + 1);
       else if (e.key === "ArrowLeft") stepTo(st.step - 1);
       else if (/^[1-4]$/.test(e.key)) grade(+e.key);
-      else if (e.key === "h" || e.key === "H") { st.hint = true; drawBoard(); }
+      else if (e.key === "h" || e.key === "H") nextHint();
       else if (e.key === "f" || e.key === "F") board.flip();
     },
   };
@@ -419,11 +484,13 @@ const FILTERS = [
   ["family", "Opening", (p) => [p.family]],
   ["classification", "Type", (p) => [p.classification]],
   ["color", "Colour", (p) => [p.color]],
+  ["theme", "Theme", (p) => p.themes || []],
   ["explain", "Explanation", (p) => [p.explain ? (p.explain.startsWith("guided:exact") || p.explain.startsWith("guided:near") ? "guided" : p.explain.startsWith("unguided") ? "model's own pick" : "stockfish only") : "stockfish only"]],
 ];
 function filterBar(positions, f) {
   return FILTERS.map(([k, label, get]) => {
     const counts = {}; positions.forEach((p) => get(p).forEach((v) => (counts[v] = (counts[v] || 0) + 1)));
+    if (k === "theme" && !Object.keys(counts).length) return ""; // bundle built without hints
     const opts = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([v, n]) => `<option value="${esc(v)}" ${f[k] === v ? "selected" : ""}>${esc(k === "tag" ? tagLabel(v) : v)} (${n})</option>`).join("");
     return `<label>${label}<select data-f="${k}"><option value="">all</option>${opts}</select></label>`;
   }).join("");
@@ -544,15 +611,14 @@ function viewPositions(root, q) {
   const draw = () => {
     $(".ff", root).innerHTML = filterBar(all, f);
     const t = text.toLowerCase();
-    let list = applyFilters(all, f).filter((p) => !t || [p.opening, p.played_san, p.best_san, p.date, ...p.tags.map(tagLabel)].join(" ").toLowerCase().includes(t));
+    let list = applyFilters(all, f).filter((p) => !t || [p.opening, p.played_san, p.best_san, p.date, p.idea, ...(p.themes || []), ...p.tags.map(tagLabel)].join(" ").toLowerCase().includes(t));
     list = [...list].sort(sort === "date" ? (a, b) => b.date.localeCompare(a.date) : sort === "loss" ? (a, b) => b.win_prob_loss - a.win_prob_loss : (a, b) => b.priority - a.priority);
     $(".count", root).textContent = `${list.length} of ${all.length}`;
     const srs = (id) => { const c = SRS.card(id); return !c ? `<span class="chip">new</span>` : c.due <= Date.now() ? `<span class="chip warn">due</span>` : `<span class="muted small">${new Date(c.due).toLocaleDateString()}</span>`; };
-    const exl = (e) => !e ? "–" : e.startsWith("guided:none") ? "stockfish only" : e.startsWith("guided") ? `<span class="chip info">guided</span>` : `<span class="chip">own pick</span>`;
-    $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>LLM</th><th>review</th></tr>` +
+    $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>hint</th><th>review</th></tr>` +
       list.slice(0, limit).map((p) => `<tr class="click" data-id="${esc(p.id)}"><td class="num">${p.date}</td><td>${esc(p.opening)}</td><td class="r">${p.move_number}${p.color === "black" ? "…" : "."}</td>
         <td>${esc(p.played_san)}</td><td><b>${esc(p.best_san)}</b></td><td class="r">${Math.round(p.win_prob_loss)}</td><td><span class="chip ${p.classification}">${p.classification}</span></td>
-        <td>${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td>${exl(p.explain)}</td><td>${srs(p.id)}</td></tr>`).join("") +
+        <td>${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td>${srs(p.id)}</td></tr>`).join("") +
       (list.length > limit ? `<tr><td colspan="10"><button data-more>show all ${list.length}</button></td></tr>` : "");
   };
   root.addEventListener("input", (e) => { if (e.target.type === "search") { text = e.target.value; draw(); } });

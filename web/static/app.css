@@ -234,3 +234,33 @@ td.num { white-space: nowrap; }
   .topbar .brand .logo { margin-right: 0; }
   #help { display: none; }
 }
+
+/* progressive hints + concise answer card */
+.hints { margin-top: .8rem; padding: .65rem .8rem; border: 1px dashed var(--axis); border-radius: 8px; background: var(--surface-2); }
+.hints-head { display: flex; align-items: center; gap: .6rem; }
+.hints .dots { display: inline-flex; gap: 4px; }
+.hints .dots i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--axis); display: inline-block; }
+.hints .dots i.on { background: var(--accent); border-color: var(--accent); }
+.hint-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .3rem; }
+.hint-list li { display: grid; grid-template-columns: 4.2rem 1fr; gap: .5rem; align-items: baseline; }
+.hint-list .hl { font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-2); font-weight: 600; }
+.hint-list .hv { font-weight: 600; }
+.hint-nudge .hv { font-size: 1.02rem; }
+.chip.theme { color: var(--accent); border-color: currentColor; background: var(--accent-soft); font-size: .82rem; margin-bottom: 0; }
+.hints .boardbar { margin-top: .6rem; }
+.card.answer { border-left: 4px solid var(--good); }
+.card.answer .banner { margin: 0 0 .5rem; padding: .3rem .6rem; font-size: .88rem; }
+.ans { display: flex; align-items: baseline; gap: .8rem; flex-wrap: wrap; }
+.ans-san { font-size: 2.1rem; font-weight: 750; line-height: 1.15; color: var(--good); }
+.ans-nums { font-weight: 600; font-variant-numeric: tabular-nums; }
+.src { font-size: .72rem; font-weight: 500; color: var(--ink-2); border: 1px solid var(--line); border-radius: 999px; padding: 0 .4rem; margin-left: .3rem; white-space: nowrap; cursor: help; }
+.ans-idea { font-size: 1.05rem; margin: .25rem 0 .6rem; }
+.ans-why { background: var(--bad-soft); border-radius: 6px; padding: .4rem .65rem; margin: .4rem 0; color: var(--ink); }
+.ans-why b { color: var(--blunder); }
+.grade-row { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--line); }
+.gr-head { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }
+.grade-row .grades { margin-top: .4rem; }
+.grades button.suggest { box-shadow: 0 0 0 2px var(--accent); }
+details.full > summary { font-weight: 600; }
+details.full[open] > summary { margin-bottom: .6rem; }
+td.hintcell { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: .88rem; }

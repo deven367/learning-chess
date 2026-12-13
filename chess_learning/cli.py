@@ -1,4 +1,4 @@
-"""`chess-learning review | extract | report | all`."""
+"""`chess-learning review | extract | hints | report | all | web`."""
 
 from __future__ import annotations
 
@@ -58,6 +58,23 @@ def cmd_extract(args):
           f"{args.work}/critical_positions.jsonl, {out}/puzzles.pgn, {out}/puzzles.csv")
 
 
+def cmd_hints(args):
+    """Progressive hints (nudge / threat / themes / piece / idea) for the critical positions, from Stockfish."""
+    from .hints import generate_hints
+
+    work = Path(args.work)
+    records = read_jsonl(work / "critical_positions.jsonl")
+    if not records:
+        sys.exit(f"hints: {work}/critical_positions.jsonl is missing or empty; run `chess-learning extract` first")
+    t0 = time.perf_counter()
+    guided = Path(args.guided) if args.guided else None
+    unguided = Path(args.unguided) if args.unguided else None
+    out = work / "hints.jsonl"
+    hs = generate_hints(records, out, args.hints_depth, args.workers, getattr(args, "engine", None),
+                        work / "hints_cache", guided, unguided)
+    print(f"hints: {len(hs)}/{len(records)} positions at depth {args.hints_depth} -> {out} in {time.perf_counter() - t0:.1f}s")
+
+
 def cmd_report(args):
     user, games = _games(args)
     all_games = load_games(Path(args.data) / user / "archives", user, args.time_class, args.since)
@@ -77,7 +94,7 @@ def cmd_report(args):
 
 def cmd_all(args):
     t0 = time.perf_counter()
-    for step in (cmd_review, cmd_extract, cmd_report):
+    for step in (cmd_review, cmd_extract, cmd_hints, cmd_report):
         step(args)
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
 
@@ -91,9 +108,10 @@ def cmd_web(args):
         user, games = _games(args)
         guided = Path(args.guided) if args.guided else None
         unguided = Path(args.queen) if args.queen else None
-        st = build_bundle(user, games, Path(args.work), out, guided, unguided, args.max, args.workers)
+        hints = Path(args.hints) if args.hints else None
+        st = build_bundle(user, games, Path(args.work), out, guided, unguided, args.max, args.workers, hints_path=hints)
         print(f"web build: {out}/ ({st['reviewed']} reviewed games, {st['positions']} positions: "
-              f"{st['guided']} guided, {st['unguided']} unguided explanations) in {st['seconds']:.1f}s")
+              f"{st['hints']} with hints, {st['guided']} guided, {st['unguided']} unguided explanations) in {st['seconds']:.1f}s")
         for name, size in st["sizes"].items():
             print(f"  {name:<28} {size / 1024:>9.1f} KiB")
     if args.action == "serve":
@@ -123,8 +141,18 @@ def main(argv=None):
     rp = argparse.ArgumentParser(add_help=False)
     rp.add_argument("--queen", help="optional queen_outputs.jsonl to merge by id")
     rp.add_argument("--study", type=int, default=12, help="positions in 'Study these positions'")
+    llm = argparse.ArgumentParser(add_help=False)
+    llm.add_argument("--guided", default="work/queen_guided.jsonl", help="LLM explanations of Stockfish's move (hint ideas)")
+    llm.add_argument("--unguided", default="work/queen_outputs.jsonl", help="unguided LLM output (fallback for hint ideas)")
+    hs = argparse.ArgumentParser(add_help=False)  # `hints` subcommand: --depth/--workers are the hint run's own
+    hs.add_argument("--depth", dest="hints_depth", type=int, default=18, help="Stockfish depth for hint facts (default 18)")
+    hs.add_argument("--workers", type=int, default=8, help="parallel single-threaded Stockfish processes")
+    hs.add_argument("--engine", help="Stockfish path (default bin/stockfish, $STOCKFISH, PATH)")
+    ha = argparse.ArgumentParser(add_help=False)  # `all`: --depth/--workers already belong to review
+    ha.add_argument("--hints-depth", dest="hints_depth", type=int, default=18, help="Stockfish depth for hint facts (default 18)")
     for name, fn, parents in (("review", cmd_review, [common, rv]), ("extract", cmd_extract, [common, ex]),
-                              ("report", cmd_report, [common, ex, rp]), ("all", cmd_all, [common, rv, ex, rp])):
+                              ("hints", cmd_hints, [common, hs, llm]), ("report", cmd_report, [common, ex, rp]),
+                              ("all", cmd_all, [common, rv, ex, rp, ha, llm])):
         sp = sub.add_parser(name, parents=parents, help=fn.__doc__)
         sp.set_defaults(func=fn)
     web_common = argparse.ArgumentParser(add_help=False)
@@ -134,6 +162,7 @@ def main(argv=None):
     web_common.add_argument("--out", default="web/dist", help="bundle output dir")
     web_common.add_argument("--guided", default="work/queen_guided.jsonl",
                             help="LLM explanations of Stockfish's move (preferred when present)")
+    web_common.add_argument("--hints", default="work/hints.jsonl", help="progressive hints (chess-learning hints); optional")
     web_common.add_argument("--queen", default="work/queen_outputs.jsonl", help="unguided LLM output (fallback)")
     web_common.add_argument("--max", type=int, default=300, help="positions when critical_positions.jsonl is missing")
     web_common.add_argument("--workers", type=int, help="analysis processes (default: all CPUs)")

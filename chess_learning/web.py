@@ -7,6 +7,10 @@ Bundle layout (all JSON, written to --out, default web/dist):
   data/pieces.json                 piece SVGs, rendered by python-chess (no third-party JS is used)
   data/games/<uuid>.json           one game: moves, FENs, evals, win%, plus full detail of its critical positions
 
+Hints: work/hints.jsonl (`chess-learning hints`: nudge / threat / themes / piece / answer idea / why-not, all from
+Stockfish d18 + rules, merged by id into each position as `hints`; ids that match no position are ignored; without the
+file the app falls back to the plain Stockfish + LLM view).
+
 Explanations: work/queen_guided.jsonl (the LLM explains Stockfish's move) is preferred; work/queen_outputs.jsonl
 (the model's own pick) is the fallback; with neither the app is Stockfish-only.
 """
@@ -159,7 +163,15 @@ def _line_fens(fen: str, sans: list[str]) -> tuple[list[str], list[str]]:
     return ucis, fens
 
 
-def position_detail(rec: dict, guided: dict | None, unguided: dict | None) -> dict:
+def clean_hints(h: dict | None) -> dict | None:
+    """A hints.jsonl row without its id, or None when absent/empty."""
+    if not h:
+        return None
+    out = {k: v for k, v in h.items() if k != "id"}
+    return out if any(out.get(k) for k in ("nudge", "threat", "themes", "piece", "answer", "why_not", "outcome")) else None
+
+
+def position_detail(rec: dict, guided: dict | None, unguided: dict | None, hints: dict | None = None) -> dict:
     board = chess.Board(rec["fen"])
     pv_uci, pv_fens = _line_fens(rec["fen"], rec.get("pv_san") or [])
     after = board.copy(stack=False)
@@ -172,7 +184,7 @@ def position_detail(rec: dict, guided: dict | None, unguided: dict | None) -> di
         "uuid": rec["id"].rsplit(":", 1)[0], "ply": int(rec["id"].rsplit(":", 1)[1]),
         "legal": {m.uci(): board.san(m) for m in board.legal_moves},
         "pv_uci": pv_uci, "pv_fens": pv_fens, "played_fen": after.fen(),
-        "explain": explanation(rec, guided, unguided),
+        "explain": explanation(rec, guided, unguided), "hints": clean_hints(hints),
     })
     return d
 
@@ -184,6 +196,9 @@ def position_summary(d: dict) -> dict:
             "opening", "priority")
     s = {k: d[k] for k in keep}
     s["family"] = opening_family(d["opening"] or "Unknown")
+    h = d.get("hints")
+    s["themes"] = list(h.get("themes") or []) if h else []
+    s["idea"] = ((h.get("answer") or {}).get("idea") if h else None) or None
     s["explain"] = None if ex is None else ex["source"] + ("" if ex["source"] == "unguided" else f":{ex['match']}")
     return s
 
@@ -281,7 +296,7 @@ def _write(path: Path, obj) -> int:
 
 def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guided_path: Path | None = None,
                  unguided_path: Path | None = None, max_positions: int = 300, workers: int | None = None,
-                 log=print) -> dict:
+                 log=print, hints_path: Path | None = None) -> dict:
     t0 = time.perf_counter()
     work, out = Path(work), Path(out)
     analyses = analyze_all(games, work, workers)
@@ -289,10 +304,12 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
     crit = read_jsonl(work / "critical_positions.jsonl") or critical_positions(analyses)[:max_positions]
     guided = {r["id"]: r for r in read_jsonl(guided_path) if "id" in r} if guided_path else {}
     unguided = {r["id"]: r for r in read_jsonl(unguided_path) if "id" in r} if unguided_path else {}
-    sources = {"guided": len(guided), "unguided": len(unguided),
+    hints = {r["id"]: r for r in read_jsonl(hints_path) if "id" in r} if hints_path else {}
+    sources = {"hints": 0, "guided": len(guided), "unguided": len(unguided),
                "guided_file": str(guided_path) if guided else None, "unguided_file": str(unguided_path) if unguided else None}
 
-    details = [position_detail(r, guided.get(r["id"]), unguided.get(r["id"])) for r in crit]
+    details = [position_detail(r, guided.get(r["id"]), unguided.get(r["id"]), hints.get(r["id"])) for r in crit]
+    sources["hints"] = sum(1 for d in details if d["hints"])
     by_game: dict[str, dict[int, dict]] = {}
     for d in details:
         by_game.setdefault(d["uuid"], {})[d["ply"]] = d
@@ -320,6 +337,7 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
     sizes["games.json"] = _write(data / "games.json", listing)
     sizes[f"games/*.json ({len(listing)} files)"] = game_bytes
     stats = {"games": len(games), "reviewed": len(analyses), "positions": len(details), "game_files": len(listing),
+             "hints": sources["hints"],
              "guided": sum(1 for d in details if d["explain"] and d["explain"]["source"] == "guided"),
              "unguided": sum(1 for d in details if d["explain"] and d["explain"]["source"] == "unguided"),
              "sizes": sizes, "seconds": time.perf_counter() - t0}

@@ -137,6 +137,86 @@ def test_guided_preferred_over_unguided(setup, tmp_path):
     assert meta["guided"] == 3 and meta["unguided"] == 4  # records in each file, error rows included
 
 
+def fake_hint(rec: dict, **kw) -> dict:
+    """A hints.jsonl row (chess_learning.hints output contract)."""
+    h = {"id": rec["id"], "nudge": "What is Black threatening?", "threat": {"san": "Nxd7", "text": "…Nxd7 wins your queen"},
+         "themes": ["Defend", "Pin"], "piece": "Use your queen on d7",
+         "answer": {"san": rec["best_san"], "idea": "meets the threat, keeps +5.6"},
+         "why_not": f"{rec['played_san']}? …Rxb2! wins a piece", "outcome": "keeps a winning +5.6",
+         "source": {"idea": "rules", "llm_match": "exact"}}
+    return {**h, **kw}
+
+
+def test_hints_merged_by_id(setup, tmp_path):
+    tmp, games = setup
+    base = _load(tmp / "plain", "index.json")["positions"]
+    recs = [_load(tmp / "plain", f"games/{s['uuid']}.json")["positions"][str(s["ply"])] for s in base[:3]]
+    a, b, c = recs
+    rows = [fake_hint(a), fake_hint(b, threat={"san": None, "text": None}, themes=[], why_not=None),
+            {"id": "no-such-game:7", "nudge": "ghost"}, {"id": c["id"], "nudge": None, "threat": None, "themes": [],
+                                                           "piece": None, "answer": None, "why_not": None, "outcome": None}]
+    hpath = tmp_path / "hints.jsonl"
+    hpath.write_text("".join(json.dumps(r) + "\n" for r in rows) + '{"id": "torn')
+    out = tmp_path / "dist"
+    st = build_bundle(USER, games, tmp / "work", out, None, None, workers=1, hints_path=hpath)
+    assert st["hints"] == 2 and st["positions"] == len(base)  # unknown id ignored, all-empty row counts as no hints
+
+    def detail(r):
+        return _load(out, f"games/{r['uuid']}.json")["positions"][str(r["ply"])]
+
+    ha = detail(a)["hints"]
+    assert "id" not in ha and ha["nudge"] == "What is Black threatening?" and ha["themes"] == ["Defend", "Pin"]
+    assert ha["threat"]["san"] == "Nxd7" and ha["answer"]["idea"] == "meets the threat, keeps +5.6"
+    assert ha["why_not"].startswith(a["played_san"]) and ha["outcome"] == "keeps a winning +5.6"
+    hb = detail(b)["hints"]  # null threat / empty themes are kept as-is for the app to skip
+    assert hb["threat"] == {"san": None, "text": None} and hb["themes"] == [] and hb["why_not"] is None
+    assert detail(c)["hints"] is None
+    summ = {p["id"]: p for p in _load(out, "index.json")["positions"]}
+    assert summ[a["id"]]["themes"] == ["Defend", "Pin"] and summ[a["id"]]["idea"] == "meets the threat, keeps +5.6"
+    assert summ[c["id"]]["themes"] == [] and summ[c["id"]]["idea"] is None
+    assert "hints" not in summ[a["id"]]  # the long fields stay out of the first-load index
+    assert _load(out, "index.json")["meta"]["explanations"]["hints"] == 2
+    assert not any("ghost" in (out / "data" / "games" / f.name).read_text() for f in (out / "data" / "games").iterdir())
+
+
+def test_bundle_without_hints_file(setup, tmp_path):
+    tmp, games = setup
+    out = tmp_path / "dist"
+    st = build_bundle(USER, games, tmp / "work", out, None, None, workers=1, hints_path=tmp_path / "absent.jsonl")
+    assert st["hints"] == 0
+    for p in _load(out, "index.json")["positions"]:
+        assert p["themes"] == [] and p["idea"] is None
+        assert _load(out, f"games/{p['uuid']}.json")["positions"][str(p["ply"])]["hints"] is None
+
+
+def test_cli_web_build_reports_hints(setup, tmp_path, capsys):
+    tmp, _ = setup
+    base = _load(tmp / "plain", "index.json")["positions"]
+    rec = _load(tmp / "plain", f"games/{base[0]['uuid']}.json")["positions"][str(base[0]["ply"])]
+    hpath = tmp_path / "hints.jsonl"
+    hpath.write_text(json.dumps(fake_hint(rec)) + "\n")
+    out = tmp_path / "cli"
+    main(["web", "build", "--data", str(FIXTURES), "--work", str(tmp / "work"), "--out", str(out), "--workers", "1",
+          "--guided", str(tmp_path / "nope.jsonl"), "--queen", str(tmp_path / "nope2.jsonl"), "--hints", str(hpath)])
+    assert "1 with hints" in capsys.readouterr().out
+
+
+def test_cli_all_runs_hints_after_extract(monkeypatch):
+    import chess_learning.cli as cli
+
+    calls = []
+    for name in ("review", "extract", "hints", "report"):
+        monkeypatch.setattr(cli, f"cmd_{name}", lambda a, n=name: calls.append(n))
+    cli.main(["all", "--data", "x"])
+    assert calls == ["review", "extract", "hints", "report"]
+
+
+def test_cli_hints_requires_extract(tmp_path):
+    with pytest.raises(SystemExit) as e:
+        main(["hints", "--work", str(tmp_path)])
+    assert "extract" in str(e.value)
+
+
 def test_cli_web_build_missing_queen_files(setup, capsys):
     tmp, _ = setup
     out = tmp / "cli"
