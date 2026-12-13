@@ -97,6 +97,7 @@ class Board {
     el.addEventListener("pointermove", (e) => this.move(e));
     el.addEventListener("pointerup", (e) => this.up(e));
     el.addEventListener("pointercancel", () => { this.drag = null; this.draw(); });
+    el.addEventListener("contextmenu", (e) => { if (this.legal) e.preventDefault(); }); // long-press on a phone
   }
   xy(sq) {
     const f = FILES.indexOf(sq[0]), r = +sq[1] - 1;
@@ -124,24 +125,37 @@ class Board {
     const sq = this.sqAt(e); if (!sq) return;
     if (this.sel && this.sel !== sq && this.tryMove(this.sel, sq)) return;
     if (this.targets(sq).length) {
-      this.sel = sq; this.drag = { sq, x: e.clientX, y: e.clientY, moved: false };
+      this.sel = sq; this.drag = { sq, x: e.clientX, y: e.clientY, moved: false, touch: e.pointerType === "touch" };
       this.el.setPointerCapture(e.pointerId); this.draw();
     } else { this.sel = null; this.draw(); }
   }
   move(e) {
     const d = this.drag; if (!d) return;
-    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) return;
+    if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < (d.touch ? 8 : 4)) return; // a finger jitters
     const b = this.el.getBoundingClientRect();
-    const x = ((e.clientX - b.left) / b.width) * 800 - 50, y = ((e.clientY - b.top) / b.height) * 800 - 50;
+    // a finger hides the piece under it: draw it larger and lifted above the touch point, and outline the drop square
+    const size = d.touch ? 130 : 100, lift = d.touch ? 60 : 0;
+    const x = ((e.clientX - b.left) / b.width) * 800 - size / 2, y = ((e.clientY - b.top) / b.height) * 800 - size / 2 - lift;
     if (!d.moved) {
       d.moved = true;
       const p = parseFen(this.s.fen)[d.sq];
       const orig = this.el.querySelector(`use[data-sq="${d.sq}"]`); if (orig) orig.style.opacity = ".3";
       d.ghost = document.createElementNS("http://www.w3.org/2000/svg", "use");
-      d.ghost.setAttribute("href", `#pc-${p}`); d.ghost.setAttribute("width", 100); d.ghost.setAttribute("height", 100);
-      d.ghost.setAttribute("class", "ghost"); this.el.appendChild(d.ghost);
+      d.ghost.setAttribute("href", `#pc-${p}`); d.ghost.setAttribute("width", size); d.ghost.setAttribute("height", size);
+      d.ghost.setAttribute("class", "ghost");
+      if (d.touch) {
+        d.over = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        d.over.setAttribute("width", 100); d.over.setAttribute("height", 100); d.over.setAttribute("class", "over");
+        this.el.appendChild(d.over);
+      }
+      this.el.appendChild(d.ghost);
     }
     d.ghost.setAttribute("x", x); d.ghost.setAttribute("y", y);
+    if (d.over) {
+      const sq = this.sqAt(e);
+      if (sq) { const [ox, oy] = this.xy(sq); d.over.setAttribute("x", ox); d.over.setAttribute("y", oy); }
+      d.over.setAttribute("visibility", sq ? "visible" : "hidden");
+    }
   }
   up(e) {
     const d = this.drag; if (!d) return;
@@ -195,14 +209,31 @@ function boardEl() {
 // ------------------------------------------------------------------ hover tooltip
 
 const tip = {
-  show(e, html) { const t = $("#tip"); t.innerHTML = html; t.hidden = false; const w = t.offsetWidth; t.style.left = `${Math.min(e.clientX + 14, innerWidth - w - 8)}px`; t.style.top = `${e.clientY + 14}px`; },
+  show(e, html) {
+    const t = $("#tip"); t.innerHTML = html; t.hidden = false; const w = t.offsetWidth;
+    t.style.left = `${Math.max(8, Math.min(e.clientX + 14, innerWidth - w - 8))}px`;
+    t.style.top = `${e.pointerType === "touch" ? Math.max(8, e.clientY - t.offsetHeight - 28) : e.clientY + 14}px`; // above the finger
+  },
   hide() { $("#tip").hidden = true; },
 };
+// Chart width in SVG units: the desktop sizes, or about the on-screen width on a phone so labels stay readable.
+const chartW = (desktop) => (innerWidth >= 1000 ? desktop : Math.max(300, Math.min(desktop, Math.round(innerWidth - 40))));
+/** Hover a chart with a mouse; on a touch screen tap (or slide sideways) to show the tooltip, which then stays a moment. */
+function chartHover(el, show, hide) {
+  let timer = 0;
+  const on = (e) => { clearTimeout(timer); show(e); };
+  el.addEventListener("pointermove", on);
+  el.addEventListener("pointerdown", on);
+  el.addEventListener("pointerleave", (e) => {
+    clearTimeout(timer);
+    if (e.pointerType === "touch") timer = setTimeout(hide, 2500); else hide();
+  });
+}
 
 // ------------------------------------------------------------------ charts (inline SVG)
 
-function ratingGeom(series, target) {
-  const W = 1200, H = 300, L = 44, R = 14, T = 14, B = 26;
+function ratingGeom(series, target, W = 1200) {
+  const H = W >= 1200 ? 300 : Math.round(Math.min(300, Math.max(200, W * 0.55))), L = 44, R = 14, T = 14, B = 26;
   const pts = series.map(([d, r]) => [Date.parse(d), r, d]);
   const x0 = pts[0][0], x1 = pts[pts.length - 1][0];
   const ys = pts.map((p) => p[1]).concat([target]);
@@ -212,15 +243,16 @@ function ratingGeom(series, target) {
 }
 function ratingChart(series, target) {
   if (series.length < 2) return `<p class="muted">Not enough games for a trend.</p>`;
-  const { W, H, L, R, T, B, pts, x0, x1, y0, y1, X, Y } = ratingGeom(series, target);
+  const { W, H, L, R, T, B, pts, x0, x1, y0, y1, X, Y } = ratingGeom(series, target, chartW(1200));
   let g = `<g class="grid">`;
   const step = (y1 - y0) / 50 > 8 ? 100 : 50;
   for (let v = y0; v <= y1; v += step) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
   g += `</g>`;
   const years = []; for (let y = new Date(x0).getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= x1; y++) years.push(y);
+  const every = Math.max(1, Math.ceil((years.length * 44) / (W - L - R))); // narrow chart: label every 2nd/3rd year
   const months = years.length >= 2 ? [] : [...Array(24).keys()].map((i) => { const d = new Date(x0); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + i + 1, 1); }).filter((t) => t <= x1).filter((_, i, a) => a.length < 9 || i % 3 === 0);
   const ticks = years.length >= 2 ? years.map((y) => [Date.UTC(y, 0, 1), String(y)]) : months.map((t) => [t, new Date(t).toISOString().slice(0, 7)]);
-  for (const [t, l] of ticks) g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${l}</text>`;
+  ticks.forEach(([t, l], i) => { if (years.length < 2 || i % every === 0) g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${l}</text>`; });
   const d = pts.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
   return `<svg class="chart" id="rating-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Rating over time">
     ${g}<line class="axis" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
@@ -234,10 +266,10 @@ function ratingChart(series, target) {
 }
 function bindRatingHover(svg, series) {
   if (!svg) return;
-  const { W, L, R, pts, x0, x1, Y } = ratingGeom(series, DATA.index.meta.target);
+  const { W, L, R, pts, x0, x1, Y } = ratingGeom(series, DATA.index.meta.target, svg.viewBox.baseVal.width);
   const [line, dot] = [$(".cross", svg), $(".dot", svg)];
   const hover = $("[data-hover]", svg);
-  hover.addEventListener("mousemove", (e) => {
+  chartHover(hover, (e) => {
     const b = svg.getBoundingClientRect(), vx = ((e.clientX - b.left) / b.width) * W;
     const t = x0 + ((vx - L) / (W - L - R)) * (x1 - x0);
     let best = pts[0]; for (const p of pts) if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
@@ -245,12 +277,11 @@ function bindRatingHover(svg, series) {
     line.setAttribute("x1", px); line.setAttribute("x2", px); line.setAttribute("visibility", "visible");
     dot.setAttribute("cx", px); dot.setAttribute("cy", Y(best[1])); dot.setAttribute("visibility", "visible");
     tip.show(e, `<b>${best[1]}</b> · ${best[2]}`);
-  });
-  hover.addEventListener("mouseleave", () => { tip.hide(); line.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
+  }, () => { tip.hide(); line.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
 }
 
 function evalChart(g, cursor) {
-  const W = 760, H = 170, L = 30, R = 8, T = 8, B = 18, n = g.wp.length - 1;
+  const W = innerWidth > 600 ? 760 : chartW(760), H = W >= 760 ? 170 : 150, L = 30, R = 8, T = 8, B = 18, n = g.wp.length - 1;
   const X = (i) => L + (i / Math.max(n, 1)) * (W - L - R), Y = (v) => T + (1 - v / 100) * (H - T - B);
   const line = g.wp.map((v, i) => `${i ? "L" : "M"}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join("");
   const area = `${line}L${X(n)},${Y(50)}L${X(0)},${Y(50)}Z`;
@@ -426,7 +457,7 @@ async function mountStudy(slot, summary, opts = {}) {
         ? `<details class="card full" ${open ? "open" : ""}><summary>Full model analysis <span class="muted">(long, may contain errors)</span></summary>${explainHtml(d)}</details>`
         : `<div class="card">${explainHtml(d)}</div>`;
       P.innerHTML = `${answerCard()}
-        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ under the board, or ← →, to play it)</span></h3>
+        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ under the board<span class="keyhint">, or ← →,</span> to play it)</span></h3>
         <div class="pv"><button data-step="0">start</button>${pv}</div>
         <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
         <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div>
@@ -439,7 +470,7 @@ async function mountStudy(slot, summary, opts = {}) {
     const skip = train && !st.wrong ? `<button class="ghost skip" data-a="skip" title="Next card without grading; it won't come back this session">Skip <kbd>S</kbd></button>` : "";
     if (!levels.length) {
       return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or show the answer.</p>
-        <div class="boardbar"><button data-a="hint" ${st.hint ? "disabled" : ""}>Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div>`;
+        <div class="boardbar actbar"><button data-a="hint" ${st.hint ? "disabled" : ""}>Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div>`;
     }
     const shown = levels.slice(0, st.nh).map((l) => `<li class="hint-${l.k}"><span class="hl">${l.label}</span><span class="hv">${l.html}</span></li>`).join("");
     const dots = levels.map((_, i) => `<i class="${i < st.nh ? "on" : ""}"></i>`).join("");
@@ -447,7 +478,7 @@ async function mountStudy(slot, summary, opts = {}) {
     return `<div class="hints"><div class="hints-head"><b>Hints</b><span class="dots" title="${st.nh} of ${levels.length} hints used">${dots}</span>
         <span class="muted small">${st.nh ? `${st.nh} of ${levels.length}` : "try it first, then peek one at a time"}</span></div>
       ${shown ? `<ul class="hint-list">${shown}</ul>` : ""}
-      <div class="boardbar"><button data-a="hint" ${done ? "disabled" : ""}>${done ? "No more hints" : `Hint ${st.nh + 1}/${levels.length} · ${levels[st.nh].label.toLowerCase()}`} <kbd>H</kbd></button>
+      <div class="boardbar actbar"><button data-a="hint" ${done ? "disabled" : ""}>${done ? "No more hints" : `Hint ${st.nh + 1}/${levels.length} · ${levels[st.nh].label.toLowerCase()}`} <kbd>H</kbd></button>
       <button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div></div>`;
   }
   function gradeLabel(g, r, card, now) {
@@ -473,7 +504,7 @@ async function mountStudy(slot, summary, opts = {}) {
       const r = result(), sg = S.suggestGrade(r), card = PROG.card(d.id), now = Date.now();
       const who = !st.you ? "Revealed" : st.ok ? (st.attempts > 1 ? "Solved on the 2nd try" : "Solved") : "Missed";
       const used = n === 0 ? "without hints" : `with ${n} hint${n === 1 ? "" : "s"}`;
-      actions = `<div class="next-row"><button class="primary big" data-a="go">${train ? "Next puzzle →" : "Save"} <kbd>Enter</kbd></button>
+      actions = `<div class="next-row actbar"><button class="primary big" data-a="go">${train ? "Next puzzle →" : "Save"} <kbd>Enter</kbd></button>
           <span class="small muted">records <b>${gradeName(sg)}</b> (${esc(gradeLabel(sg, r, card, now))})${train ? " and moves on" : ""}</span></div>
         <div class="grade-row"><div class="gr-head"><span><b>${who} ${used}</b></span>
           <span class="muted small">or grade it yourself${train ? " (also moves on)" : ""} <span class="info" title="${esc(MASTERY_HELP)}">ⓘ mastery</span></span></div>
@@ -570,6 +601,28 @@ function saveFilters(view, f, saved = null) {
   store.set("cl.filters", { ...saved, [view]: clean });
 }
 
+/**
+ * On a phone the filter bar folds behind a "Filters (n active)" button (CSS shows the button and hides the bar
+ * below 600 px; on wider screens the button is hidden and nothing changes). Returns a function that relabels it.
+ */
+function foldFilters(root, active) {
+  const box = $(".filters", root), btn = document.createElement("button");
+  btn.type = "button"; btn.className = "ftoggle"; btn.setAttribute("aria-expanded", "false");
+  box.before(btn);
+  btn.addEventListener("click", () => { const open = box.classList.toggle("open"); btn.setAttribute("aria-expanded", String(open)); });
+  const label = () => { const n = active(); btn.innerHTML = `<span>Filters${n ? ` <b>(${n} active)</b>` : ""}</span><span class="caret" aria-hidden="true">▾</span>`; };
+  label();
+  return label;
+}
+const nActive = (f) => FILTERS.filter(([k]) => f[k]).length;
+// a phone held sideways: the board fills the height, so a new card scrolls the board (not the page top) into view
+const LANDSCAPE_PHONE = "(orientation: landscape) and (max-height: 500px)";
+function scrollToCard(root) {
+  const st = matchMedia(LANDSCAPE_PHONE).matches && $(".study", root);
+  if (st) window.scrollTo(0, Math.max(0, st.getBoundingClientRect().top + scrollY - 8));
+  else window.scrollTo(0, 0);
+}
+
 // ------------------------------------------------------------------ views
 
 // current: { key(e) } of the active view. gen: bumped by every route and every trainer card; an async load that
@@ -602,7 +655,7 @@ function viewDashboard(root) {
     <div class="adv">${esc(f.advice)} ${FIX_LINK[f.title] ? `<a href="#/train?${FIX_LINK[f.title]}">Train these →</a>` : ""}</div></div>`).join("") || `<p class="muted">No reviewed games.</p>`;
   const maxP = Math.max(1, ...I.phases.map((p) => +p.blunder || 0), ...I.phases.map((p) => +p.mistake || 0));
   const barCell = (v) => `<td class="r"><span class="bar" style="width:${(60 * (+v || 0)) / maxP}px"></span>${esc(v)}</td>`;
-  const phases = `<table><tr><th>phase</th><th class="r">moves</th><th class="r">inacc./100</th><th class="r">mistakes/100</th><th class="r">blunders/100</th><th class="r">avg win% lost</th></tr>
+  const phases = `<table class="phases"><tr><th>phase</th><th class="r">moves</th><th class="r">inacc./100</th><th class="r">mistakes/100</th><th class="r">blunders/100</th><th class="r">avg win% lost</th></tr>
     ${I.phases.map((p) => `<tr class="click" onclick="location.hash='#/train?phase=${p.phase}'"><td>${p.phase}</td><td class="r">${p.moves}</td><td class="r">${p.inaccuracy}</td>${barCell(p.mistake)}${barCell(p.blunder)}<td class="r">${p.avg_drop}</td></tr>`).join("")}</table>`;
   const openTable = (color) => `<div><h3>As ${cap(color)}</h3><div class="table-wrap"><table><tr><th>opening</th><th class="r">games</th><th class="r">score</th><th class="r">errors/100</th></tr>
     ${(I.openings[color] || []).map((o) => `<tr><td>${esc(o.family)} ${o.flag ? `<span class="chip weak">weak</span>` : ""}</td><td class="r">${o.n}</td><td class="r">${Math.round(o.score * 100)}%</td><td class="r">${o.err100 ?? "–"}</td></tr>`).join("")}</table></div></div>`;
@@ -649,6 +702,7 @@ async function viewTrain(root, q) {
   root.innerHTML = `<div class="section-title"><h1>Trainer</h1><div class="progress"></div></div>
     <div class="filters"></div><div class="sessbar"></div><div class="slot"></div>`;
   const incl = () => f.mastered === "1";
+  const relabel = foldFilters(root, () => nActive(f) + (incl() ? 1 : 0));
   const sig = () => JSON.stringify([...FILTERS.map(([k]) => f[k] || ""), incl()]);
   const list = () => applyFilters(all, f);
   const build = (exclude = [], first = null) => S.buildSession({ positions: list(), cards: PROG.cards, now: Date.now(), includeMastered: incl(), exclude, sig: sig(), first });
@@ -681,6 +735,7 @@ async function viewTrain(root, q) {
     $(".filters", root).innerHTML = filterBar(all, f) +
       `<label class="chk" title="${esc(MASTERY_HELP)}"><span>&nbsp;</span><span><input type="checkbox" data-incl ${incl() ? "checked" : ""}> include mastered</span></label>` +
       `<button data-clear>clear</button>`;
+    relabel();
   };
   const drawHeader = () => {
     const c = studyCounts(list());
@@ -695,7 +750,7 @@ async function viewTrain(root, q) {
       return `<i class="${cls}"></i>`;
     }).join("");
     bar.innerHTML = `<span class="sess-n">${sess.retry ? "Retry · " : ""}Card <b>${at}</b> / ${of}</span><span class="segs">${seg}</span>` +
-      `<span class="muted small">Enter / N: next puzzle after answering · S: skip · ? keys</span>`;
+      `<span class="muted small keyhint">Enter / N: next puzzle after answering · S: skip · ? keys</span>`;
   };
 
   async function show() {
@@ -730,7 +785,7 @@ async function viewTrain(root, q) {
       return;
     }
     revealFirst = false;
-    if (isLive(t) && mounted) { current = ctl = mounted; window.scrollTo(0, 0); }
+    if (isLive(t) && mounted) { current = ctl = mounted; scrollToCard(root); }
   }
 
   function loadFailed(id, err) {
@@ -828,13 +883,14 @@ function viewPositions(root, q) {
   const all = DATA.index.positions, f = readFilters("positions", q);
   let text = q.get("q") || "", sort = "priority", limit = 100, status = "";
   root.innerHTML = `<div class="section-title"><h1>Positions</h1><span class="muted small count"></span></div>
-    <div class="filters"><label>Search<input type="search" placeholder="opening, move, tag…" value="${esc(text)}"></label>
+    <div class="filters"><label class="always">Search<input type="search" placeholder="opening, move, tag…" value="${esc(text)}"></label>
     <span class="ff"></span><label>Study<select data-status><option value="">all</option><option value="due">due</option><option value="fresh">new</option><option value="later">scheduled</option><option value="mastered">mastered</option></select></label>
     <label>Sort<select data-sort><option value="priority">priority</option><option value="date">newest</option><option value="loss">win% lost</option></select></label></div>
     <div class="card table-wrap"><table class="list"></table></div>`;
+  const relabel = foldFilters(root, () => nActive(f) + (status ? 1 : 0) + (sort !== "priority" ? 1 : 0));
   const stateOf = (id) => { const c = PROG.card(id), now = Date.now(); return !c ? "fresh" : c.mastered ? "mastered" : c.due == null ? "fresh" : c.due <= now ? "due" : "later"; };
   const draw = () => {
-    $(".ff", root).innerHTML = filterBar(all, f);
+    $(".ff", root).innerHTML = filterBar(all, f); relabel();
     const t = text.toLowerCase();
     let list = applyFilters(all, f).filter((p) => !t || [p.opening, p.played_san, p.best_san, p.date, p.idea, ...(p.themes || []), ...p.tags.map(tagLabel)].join(" ").toLowerCase().includes(t));
     if (status) list = list.filter((p) => stateOf(p.id) === status);
@@ -850,10 +906,10 @@ function viewPositions(root, q) {
       return `<span class="muted small" title="next review">${new Date(c.due).toLocaleDateString()}</span>${dup}`;
     };
     $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>hint</th><th>study</th></tr>` +
-      list.slice(0, limit).map((p) => `<tr class="click" data-id="${esc(p.id)}"><td class="num">${p.date}</td><td>${esc(p.opening)}</td><td class="r">${p.move_number}${p.color === "black" ? "…" : "."}</td>
-        <td>${esc(p.played_san)}</td><td><b>${esc(p.best_san)}</b></td><td class="r">${Math.round(p.win_prob_loss)}</td><td><span class="chip ${p.classification}">${p.classification}</span></td>
-        <td>${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td class="studycell">${srs(p.id)}</td></tr>`).join("") +
-      (list.length > limit ? `<tr><td colspan="10"><button data-more>show all ${list.length}</button></td></tr>` : "");
+      list.slice(0, limit).map((p) => `<tr class="click" data-id="${esc(p.id)}"><td class="num c-date">${p.date}</td><td class="c-open">${esc(p.opening)}</td><td class="r c-mv">${p.move_number}${p.color === "black" ? "…" : "."}</td>
+        <td class="c-played">${esc(p.played_san)}</td><td class="c-best"><b>${esc(p.best_san)}</b></td><td class="r c-loss">${Math.round(p.win_prob_loss)}</td><td class="c-type"><span class="chip ${p.classification}">${p.classification}</span></td>
+        <td class="c-tags">${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td class="studycell">${srs(p.id)}</td></tr>`).join("") +
+      (list.length > limit ? `<tr class="more"><td colspan="10"><button data-more>show all ${list.length}</button></td></tr>` : "");
   };
   root.addEventListener("input", (e) => { if (e.target.type === "search") { text = e.target.value; draw(); } });
   root.addEventListener("change", (e) => {
@@ -876,19 +932,21 @@ async function viewGames(root, q, t) {
   if (!isLive(t)) return;
   let text = q.get("q") || "", res = "", onlyPos = false, limit = 100;
   root.innerHTML = `<div class="section-title"><h1>Games</h1><span class="muted small count"></span></div>
-    <div class="filters"><label>Search<input type="search" placeholder="opening, opponent, date…" value="${esc(text)}"></label>
+    <div class="filters"><label class="always">Search<input type="search" placeholder="opening, opponent, date…" value="${esc(text)}"></label>
     <label>Result<select data-res><option value="">all</option><option>win</option><option>draw</option><option>loss</option></select></label>
     <label>&nbsp;<span><input type="checkbox" data-pos> with study positions</span></label></div>
-    <div class="card table-wrap"><table class="list"></table></div>`;
+    <div class="card table-wrap"><table class="list games"></table></div>`;
+  const relabel = foldFilters(root, () => (res ? 1 : 0) + (onlyPos ? 1 : 0));
   const draw = () => {
+    relabel();
     const t = text.toLowerCase();
     const list = games.filter((g) => (!res || g.result === res) && (!onlyPos || g.positions) && (!t || `${g.opening} ${g.opp} ${g.date} ${g.how}`.toLowerCase().includes(t)));
     $(".count", root).textContent = `${list.length} games`;
     $(".list", root).innerHTML = `<tr><th>date</th><th>colour</th><th>opponent</th><th>result</th><th>opening</th><th class="r">mistakes</th><th class="r">blunders</th><th class="r">study</th></tr>` +
-      list.slice(0, limit).map((g) => `<tr class="click" data-uuid="${g.uuid}"><td class="num">${g.date}</td><td>${g.color}</td><td>${esc(g.opp)} <span class="muted">(${g.opp_rating})</span></td>
-      <td><span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${g.result}</span> <span class="muted small">${esc(g.how)}</span></td><td>${esc(g.opening)}</td>
-      <td class="r">${g.reviewed ? g.mistakes : "–"}</td><td class="r">${g.reviewed ? g.blunders : "–"}</td><td class="r">${g.positions || ""}</td></tr>`).join("") +
-      (list.length > limit ? `<tr><td colspan="8"><button data-more>show ${Math.min(500, list.length - limit)} more</button></td></tr>` : "");
+      list.slice(0, limit).map((g) => `<tr class="click" data-uuid="${g.uuid}"><td class="num c-date">${g.date}</td><td class="c-color">${g.color}</td><td class="c-opp">${esc(g.opp)} <span class="muted">(${g.opp_rating})</span></td>
+      <td class="c-res"><span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${g.result}</span> <span class="muted small">${esc(g.how)}</span></td><td class="c-open">${esc(g.opening)}</td>
+      <td class="r c-mist">${g.reviewed ? g.mistakes : "–"}</td><td class="r c-bl">${g.reviewed ? g.blunders : "–"}</td><td class="r c-study">${g.positions || ""}</td></tr>`).join("") +
+      (list.length > limit ? `<tr class="more"><td colspan="8"><button data-more>show ${Math.min(500, list.length - limit)} more</button></td></tr>` : "");
   };
   root.addEventListener("input", (e) => { if (e.target.type === "search") { text = e.target.value; draw(); } });
   root.addEventListener("change", (e) => { if (e.target.matches("[data-res]")) res = e.target.value; if (e.target.matches("[data-pos]")) onlyPos = e.target.checked; draw(); });
@@ -909,7 +967,7 @@ async function viewGame(root, uuid, q, t) {
     <div class="section-title"><h1>${esc(players[0])} vs ${esc(players[1])}</h1>
     <span class="muted small">${g.date} · ${esc(g.opening)} · <span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${g.result}</span> ${esc(g.how)} · <a href="${esc(g.url)}" target="_blank" rel="noopener">chess.com ↗</a></span></div>
     <div class="study"><div class="boardcol"><div class="bslot"></div>
-      <div class="boardbar"><button data-a="first">⏮</button><button data-a="prev">◀</button><button data-a="next">▶</button><button data-a="last">⏭</button>
+      <div class="boardbar gamectl"><button data-a="first">⏮</button><button data-a="prev">◀</button><button data-a="next">▶</button><button data-a="last">⏭</button>
       <span class="grow muted small pos"></span><button data-a="flip">⇅ Flip</button></div><div class="legend"></div></div>
     <div class="panel"><div class="card">${g.reviewed ? `<div class="section-title"><h2>Your win chance</h2><span class="muted small">dots = your mistakes / blunders; ringed = study position</span></div><div class="ec"></div>` : `<p class="muted">This game has no local Stockfish review; only the moves are shown.</p>`}</div>
       <div class="card"><div class="moves"></div></div><div class="here"></div></div></div>`;
@@ -947,15 +1005,25 @@ async function viewGame(root, uuid, q, t) {
   }
   function bindEval() {
     const svg2 = $("#eval-chart", root); if (!svg2) return;
-    const W = 760, L = 30, R = 8;
+    const W = svg2.viewBox.baseVal.width, L = 30, R = 8;
     const plyAt = (e) => { const b = svg2.getBoundingClientRect(); return Math.max(0, Math.min(n, Math.round(((((e.clientX - b.left) / b.width) * W - L) / (W - L - R)) * n))); };
     const hover = $("[data-hover]", svg2);
-    hover.addEventListener("mousemove", (e) => { const p = plyAt(e); tip.show(e, p ? `${moveLabel(p - 1, esc(g.san[p - 1]))} · win ${pct(g.wp[p])} · ${esc(g.ev[p])}` : `start · ${esc(g.ev[0])}`); });
-    hover.addEventListener("mouseleave", tip.hide);
+    // a tap jumps to that move (the panel then says what happened), so the tooltip is for the mouse only
+    hover.addEventListener("pointermove", (e) => { if (e.pointerType !== "mouse") return; const p = plyAt(e); tip.show(e, p ? `${moveLabel(p - 1, esc(g.san[p - 1]))} · win ${pct(g.wp[p])} · ${esc(g.ev[p])}` : `start · ${esc(g.ev[0])}`); });
+    hover.addEventListener("pointerleave", tip.hide);
     hover.addEventListener("click", (e) => { cur = plyAt(e); draw(); });
     $$(".mk", svg2).forEach((m) => m.addEventListener("click", () => { tip.hide(); cur = +m.dataset.ply; draw(); }));
   }
   const go = (k) => { cur = Math.max(0, Math.min(n, k)); draw(); };
+  // touch: swipe the board sideways to step (left = next move); vertical swipes still scroll the page
+  let swipe = null;
+  svg.addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") swipe = { x: e.clientX, y: e.clientY }; });
+  svg.addEventListener("pointercancel", () => { swipe = null; });
+  svg.addEventListener("pointerup", (e) => {
+    if (!swipe) return;
+    const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y; swipe = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(cur + (dx < 0 ? 1 : -1));
+  });
   root.addEventListener("click", (e) => {
     const mv = e.target.closest(".mv"); if (mv) return go(+mv.dataset.i + 1);
     const b = e.target.closest("button[data-a]"); if (!b) return;
@@ -990,7 +1058,7 @@ async function route() {
     console.error(err);
     if (fresh.isConnected) fresh.innerHTML = `<p class="banner bad">${esc(err.message)}</p>`;
   }
-  if (fresh.isConnected && name !== "game") window.scrollTo(0, 0);
+  if (fresh.isConnected && name !== "game") scrollToCard(fresh);
 }
 
 document.addEventListener("keydown", (e) => {
@@ -1064,6 +1132,8 @@ async function boot() {
   document.addEventListener("visibilitychange", () => (document.hidden ? PROG.status.pending && PROG.sync() : resync()));
   setInterval(resync, 60e3);
   addEventListener("hashchange", route);
+  // turning a phone sideways mid-card: bring the board (sized to the height) into view
+  matchMedia(LANDSCAPE_PHONE).addEventListener("change", (e) => { if (e.matches) scrollToCard($("#app")); });
   route();
 }
 boot();

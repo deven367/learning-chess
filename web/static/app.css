@@ -147,7 +147,10 @@ tr.click:hover td { background: var(--surface-2); }
 /* study layout */
 .study { display: grid; grid-template-columns: minmax(280px, 560px) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 .boardcol { position: sticky; top: 4rem; }
-.board { width: 100%; aspect-ratio: 1; display: block; touch-action: none; user-select: none; border-radius: 6px; box-shadow: var(--shadow); }
+/* touch: the board takes every gesture only while it accepts a move; otherwise vertical swipes scroll the page */
+.board { width: 100%; aspect-ratio: 1; display: block; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 6px; box-shadow: var(--shadow); }
+.board.input { touch-action: none; }
+.board .over { fill: none; stroke: rgba(0, 0, 0, .45); stroke-width: 6; pointer-events: none; }
 .board .l { fill: var(--sq-light); }
 .board .d { fill: var(--sq-dark); }
 .board .hl { fill: var(--sq-hl); }
@@ -315,3 +318,145 @@ td.studycell { white-space: nowrap; }
 .keys th { padding: .5rem .6rem .15rem; border: 0; }
 dialog .rule { max-width: 34rem; }
 @media (max-width: 600px) { .kpi.study { grid-column: span 1; } .sessbar .segs { display: none; } }
+
+
+/* ------------------------------------------------------------------ phones and touch screens
+   Everything below is inside media queries (or styles elements only phones show), so desktop rendering is unchanged.
+   Targets: ~360–430 px portrait, ~800–930 × ~360–430 px landscape, coarse pointers. */
+.ftoggle { display: none; }
+
+/* touch: no hover, finger-sized targets, no key hints, no double-tap zoom, 16 px inputs (no zoom on focus) */
+@media (hover: none) and (pointer: coarse) {
+  kbd, .keyhint, #help { display: none; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  button, a, select, summary, label, input, .mv, tr.click { touch-action: manipulation; }
+  button:not(.mini), select, input[type=search] { min-height: 44px; }
+  .pv button { min-height: 38px; min-width: 38px; }
+  select, input[type=search] { font-size: 16px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  button:active:not(:disabled) { filter: brightness(.92); }
+  tr.click:hover td, .moves .mv:hover, .topbar nav a:hover:not(.active) { background: none; }
+  tr.click:active td { background: var(--surface-2); }
+  .topbar nav a { display: inline-flex; align-items: center; min-height: 44px; }
+  #theme { min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+  details > summary { padding: .45rem 0; }
+  .moves .mv, .moves .mn { padding: .4rem .5rem; }
+}
+
+/* phone portrait */
+@media (max-width: 600px) {
+  .small { font-size: .875rem; }
+  h1 { font-size: 1.3rem; }
+  main { padding: .75rem max(.75rem, env(safe-area-inset-right)) calc(1.5rem + env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
+  main:has(.actbar) { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
+  .card { padding: .85rem .9rem; }
+  .section-title { flex-wrap: wrap; gap: .25rem .75rem; }
+
+  /* top bar: brand, sync badge and theme on the first row; four equal tabs below. Not sticky: it scrolls away. */
+  .topbar { position: static; flex-wrap: wrap; gap: .35rem .5rem;
+    padding: calc(.4rem + env(safe-area-inset-top)) max(.75rem, env(safe-area-inset-right)) .45rem max(.75rem, env(safe-area-inset-left)); }
+  .topbar .brand span { display: inline; }
+  .topbar .brand .logo { margin-right: .35rem; }
+  .topbar nav { order: 9; flex: 1 0 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .25rem; overflow: visible; }
+  .topbar nav a { justify-content: center; min-height: 44px; padding: .25rem; font-size: .92rem; text-align: center; display: flex; align-items: center; }
+  .sync { min-width: 0; max-width: 58vw; overflow: hidden; text-overflow: ellipsis; }
+
+  /* trainer header, filters folded behind a toggle, session bar spanning the width */
+  .progress { gap: .15rem .8rem; font-size: .85rem; }
+  .ftoggle { display: flex; align-items: center; justify-content: space-between; gap: .5rem; width: 100%; margin-bottom: .6rem; }
+  .ftoggle b { color: var(--accent); }
+  .ftoggle[aria-expanded="true"] .caret { transform: rotate(180deg); }
+  .filters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+  .filters:not(.open) > :not(.always) { display: none; }
+  .filters:not(.open):not(:has(> .always)) { display: none; }
+  .filters label { font-size: .85rem; }
+  .filters select, .filters input[type=search] { width: 100%; max-width: none; min-width: 0; min-height: 44px; font-size: 16px; }
+  .filters [data-clear] { justify-self: start; min-height: 44px; }
+  .filters .chk > span:first-child { display: none; }
+  .sessbar { flex-wrap: nowrap; gap: .6rem; margin: 0 0 .6rem; }
+  .sessbar .sess-n { white-space: nowrap; }
+  .sessbar .segs { display: flex; flex: 1; min-width: 0; }
+  .sessbar .segs i { flex: 1 1 0; width: auto; min-width: 3px; }
+
+  /* study: one column, board at full content width; the primary action rides in a bar fixed to the bottom */
+  .study { gap: .75rem; }
+  .boardbar { gap: .4rem; }
+  .actbar { position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; margin: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: .5rem;
+    padding: .55rem max(.75rem, env(safe-area-inset-right)) calc(.55rem + env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left));
+    background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -4px 16px rgba(0, 0, 0, .08); }
+  .actbar .grow { display: none; }
+  .actbar button { white-space: nowrap; }
+  .actbar [data-a=reveal] { flex: 1 1 auto; }
+  .actbar [data-a=go] { flex: 1 1 auto; padding-left: .8rem; padding-right: .8rem; }
+  .next-row.actbar .small { flex: 0 1 auto; font-size: .76rem; line-height: 1.25; max-width: 48%; }
+  .grades { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grades button { min-height: 52px; justify-content: center; }
+  .ans-san { font-size: 1.9rem; }
+  .hint-list li { grid-template-columns: 3.8rem 1fr; }
+
+  /* dashboard */
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .kpi { padding: .6rem .7rem; }
+  .kpi .v { font-size: 1.4rem; }
+  .kpi.study { grid-column: span 2; }
+  .kv { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .kv dd { margin-bottom: .4rem; }
+  .phases tr > :nth-child(2), .phases tr > :nth-child(3) { display: none; }
+  th { font-size: .7rem; letter-spacing: .02em; }
+  th, td { padding: .38rem .35rem; }
+  .fix { grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: .2rem .5rem; }
+
+  /* positions / games lists: one card per row, low-value columns dropped */
+  .table-wrap { overflow-x: visible; }
+  .card.table-wrap { padding: .25rem .8rem; }
+  table.list, table.list tbody { display: block; }
+  table.list tr:has(th) { display: none; }
+  table.list tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .5rem; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+  table.list tr:last-child { border-bottom: 0; }
+  table.list tr::after { content: ""; order: 2; flex-basis: 100%; height: 0; }
+  table.list td { display: block; border: 0; padding: 0; order: 3; }
+  table.list tr.more td { flex: 1; }
+  table.list td.c-date, table.list td.c-mv, table.list td.c-color, table.list td.c-loss, table.list td.c-mist, table.list td.c-bl { color: var(--ink-2); font-size: .85rem; }
+  table.list .chip { margin: 0; }
+  table.list:not(.games) td.c-open { order: 0; flex: 1 1 55%; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.list td.studycell { order: 1; margin-left: auto; white-space: normal; }
+  table.list td.c-tags, table.list td.hintcell, table.list td.c-study { display: none; }
+  table.list td.c-played { color: var(--blunder); font-weight: 600; }
+  table.list td.c-best::before { content: "→ "; color: var(--ink-2); }
+  table.list td.c-loss::before { content: "−"; }
+  table.list td.c-loss::after { content: " win%"; }
+  table.list.games td.c-opp { order: 0; flex: 1 1 50%; min-width: 0; font-weight: 600; }
+  table.list.games td.c-opp .muted { font-weight: 400; }
+  table.list.games td.c-res { order: 1; margin-left: auto; text-align: right; }
+  table.list.games td.c-color::before { content: "as "; }
+  table.list.games td.c-mist::after { content: " mistakes"; }
+  table.list.games td.c-bl::after { content: " blunders"; }
+  table.list.games td.c-open { order: 4; flex: 1 1 100%; min-width: 0; color: var(--ink-2); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* game viewer: big step controls, the move list scrolls in its own box */
+  .gamectl button { flex: 1 1 0; font-size: 1.15rem; min-height: 48px; padding: .3rem; }
+  .gamectl .pos { order: -1; flex-basis: 100%; }
+  .moves { max-height: 42vh; max-height: 42dvh; }
+  dialog { max-width: calc(100vw - 1.5rem); }
+}
+
+/* phone held sideways: board sized to the viewport height, panel beside it */
+@media (orientation: landscape) and (max-height: 500px) {
+  :root { --bsz: min(calc(100vh - 4.25rem), 50vw); --bsz: min(calc(100dvh - 4.25rem), 50vw); }
+  .topbar { position: static; padding-left: max(.75rem, env(safe-area-inset-left)); padding-right: max(.75rem, env(safe-area-inset-right)); }
+  main { padding: .5rem max(.75rem, env(safe-area-inset-right)) calc(1.5rem + env(safe-area-inset-bottom)) max(.75rem, env(safe-area-inset-left)); }
+  main:has(.actbar) { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  .study { grid-template-columns: var(--bsz) minmax(0, 1fr); gap: 1rem; min-height: calc(100dvh - 1rem); }
+  .boardcol { position: sticky; top: .5rem; }
+  .boardcol .boardbar { margin-top: .4rem; }
+  .moves { max-height: 60dvh; }
+  .actbar { position: fixed; z-index: 30; right: 0; bottom: 0; margin: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: .5rem;
+    left: calc(var(--bsz) + 1.75rem + env(safe-area-inset-left));
+    padding: .5rem max(.75rem, env(safe-area-inset-right)) calc(.5rem + env(safe-area-inset-bottom)) .75rem;
+    background: var(--surface); border-top: 1px solid var(--line); border-left: 1px solid var(--line); border-top-left-radius: 10px;
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, .08); }
+  .actbar .grow { display: none; }
+  .actbar button { white-space: nowrap; }
+  .actbar [data-a=reveal], .actbar [data-a=go] { flex: 1 1 auto; }
+  .next-row.actbar .small { font-size: .76rem; line-height: 1.25; }
+}
