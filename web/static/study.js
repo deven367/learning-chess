@@ -397,3 +397,66 @@ export function eventError(ev, { now = Date.now() } = {}) {
   return null;
 }
 export const validEvent = (ev, opts) => eventError(ev, opts) === null;
+
+// ------------------------------------------------------------------ board: play one move on a FEN (for display)
+
+const FILES = "abcdefgh";
+/** FEN piece placement -> { "e4": "P", ... } (upper case white, lower case black). */
+function placement(fen) {
+  const pos = {};
+  String(fen).split(" ")[0].split("/").forEach((row, i) => {
+    let f = 0;
+    for (const ch of row) {
+      if (ch >= "1" && ch <= "8") f += +ch;
+      else { pos[FILES[f] + (8 - i)] = ch; f++; }
+    }
+  });
+  return pos;
+}
+function placementFen(pos) {
+  const rows = [];
+  for (let r = 8; r >= 1; r--) {
+    let row = "", gap = 0;
+    for (const f of FILES) {
+      const p = pos[f + r];
+      if (!p) { gap++; continue; }
+      if (gap) { row += gap; gap = 0; }
+      row += p;
+    }
+    rows.push(gap ? row + gap : row);
+  }
+  return rows.join("/");
+}
+/**
+ * The FEN after playing `uci` (e.g. "e2e4", "e1g1", "e7e8n") on `fen`. Trusts the move to be legal (the bundle's
+ * `legal` map): handles captures, castling (rook move + rights), en passant, promotion (incl. under-promotion),
+ * side to move, the move counters and the en passant square, written like python-chess's `board.fen()`: only when an
+ * enemy pawn stands beside the pushed pawn (a pin that makes that capture illegal is not checked; display only).
+ */
+export function applyUci(fen, uci) {
+  const [, turn = "w", castling = "-", , half = "0", full = "1"] = String(fen).split(" ");
+  const pos = placement(fen), from = uci.slice(0, 2), to = uci.slice(2, 4), p = pos[from];
+  if (!p) throw new Error(`applyUci: no piece on ${from} in ${fen}`);
+  const white = p === p.toUpperCase(), kind = p.toUpperCase();
+  const capture = !!pos[to] || (kind === "P" && from[0] !== to[0]);
+  let ep = "-";
+  delete pos[from];
+  if (kind === "P" && from[0] !== to[0] && !pos[to]) delete pos[to[0] + from[1]]; // en passant: the pawn beside us
+  if (kind === "K" && Math.abs(FILES.indexOf(to[0]) - FILES.indexOf(from[0])) === 2) { // castling: move the rook too
+    const r = from[1], kingSide = to[0] === "g";
+    const rf = (kingSide ? "h" : "a") + r, rt = (kingSide ? "f" : "d") + r;
+    pos[rt] = pos[rf]; delete pos[rf];
+  }
+  if (kind === "P" && Math.abs(+to[1] - +from[1]) === 2) { // like python-chess's fen(): only if an enemy pawn can take
+    const enemy = white ? "p" : "P", f = FILES.indexOf(to[0]);
+    if ([f - 1, f + 1].some((x) => x >= 0 && x < 8 && pos[FILES[x] + to[1]] === enemy)) ep = from[0] + (+from[1] + +to[1]) / 2;
+  }
+  pos[to] = kind === "P" && uci.length > 4 ? (white ? uci[4].toUpperCase() : uci[4].toLowerCase()) : p;
+  // castling rights: lost when the king moves, or a rook leaves / is captured on its home square
+  let rights = castling === "-" ? "" : castling;
+  const drop = (chars) => { for (const c of chars) rights = rights.replace(c, ""); };
+  if (kind === "K") drop(white ? "KQ" : "kq");
+  for (const sq of [from, to]) drop({ h1: "K", a1: "Q", h8: "k", a8: "q" }[sq] || "");
+  return [placementFen(pos), turn === "w" ? "b" : "w", rights || "-", ep,
+    kind === "P" || capture ? 0 : +half + 1, turn === "b" ? +full + 1 : +full].join(" ");
+}

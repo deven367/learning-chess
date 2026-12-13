@@ -90,6 +90,7 @@ const CUR = `const s = JSON.parse(localStorage.getItem("cl.session")); const id 
   const d = (await (await fetch("data/games/" + uuid + ".json")).json()).positions[ply];`;
 
 async function play(b, uci) { // click-to-move on the SVG board
+  await b.until(`document.querySelector("svg.board.input")`); // a wrong first try is shown for a moment before input returns
   const pts = await b.eval(`${CUR}
     const r = document.querySelector("svg.board").getBoundingClientRect(), sz = r.width / 8, F = "abcdefgh";
     const at = (sq) => { const f = F.indexOf(sq[0]), k = +sq[1] - 1; const x = d.color === "white" ? f : 7 - f, y = d.color === "white" ? 7 - k : k;
@@ -118,6 +119,14 @@ async function main() {
   shots.push(await A.shot("02-not-quite-try-again.png"));
   await play(A, c1.best);
   log("  after correct 2nd try:", await text(A, ".card.answer .banner"), "| next:", await text(A, "[data-a=go]"), "|", await text(A, ".next-row .small"));
+  const bd = await A.eval(`${CUR} const sv = document.querySelector("svg.board"), F = "abcdefgh", W = d.color === "white";
+    const pieces = {}; for (const u of sv.querySelectorAll("use[data-sq]")) pieces[u.dataset.sq] = u.getAttribute("href").slice(4);
+    const want = {}; d.pv_fens[0].split(" ")[0].split("/").forEach((row, i) => { let f = 0;
+      for (const ch of row) { if (/\\d/.test(ch)) f += +ch; else { want[F[f] + (8 - i)] = (ch === ch.toUpperCase() ? "w" : "b") + ch.toUpperCase(); f++; } } });
+    const hl = [...sv.querySelectorAll("rect.hl")].map((r) => { const c = Math.round(r.getAttribute("x") / 100), k = Math.round(r.getAttribute("y") / 100); return W ? F[c] + (8 - k) : F[7 - c] + (k + 1); });
+    return { same: Object.keys(want).length === Object.keys(pieces).length && Object.entries(want).every(([k, v]) => pieces[k] === v),
+      hl: hl.includes(d.best_uci.slice(0, 2)) && hl.includes(d.best_uci.slice(2, 4)), step: document.querySelector(".stepinfo").textContent };`);
+  check(bd.same && bd.hl && bd.step.startsWith("Your move: "), `desktop: correct move shown on the board (placement = pv_fens[0] ${bd.same}, last-move highlight ${bd.hl}, "${bd.step}")`);
   shots.push(await A.shot("03-after-reveal-next-puzzle.png"));
   await A.key("Enter"); await A.key("Enter"); // a double Enter must not grade the next card
   await A.until(`document.querySelector(".panel .prompt")`);

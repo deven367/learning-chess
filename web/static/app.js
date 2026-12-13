@@ -337,6 +337,7 @@ function explainHtml(d) {
 const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
 const HINT_DEPTH = 18; // `chess-learning hints` default depth; hints.jsonl rows don't record it
 const MAX_ATTEMPTS = 2; // first wrong move: "try again"; second wrong move reveals
+const WRONG_FLASH_MS = 600; // a wrong first try stays on the board this long before it resets to the start
 // Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
 function hintLevels(h) {
   if (!h) return [];
@@ -372,7 +373,9 @@ async function mountStudy(slot, summary, opts = {}) {
   const svg = boardEl(); $(".bslot", root).appendChild(svg);
   const board = new Board(svg, d.color);
   // you: the final move tried; wrong: the first wrong try; committed: graded/skipped (the per-card lock)
-  const st = { revealed: false, you: null, wrong: null, attempts: 0, ok: false, step: 0, hint: false, nh: 0, committed: false, saved: null };
+  // step (after the reveal): -1 your move (when it is not Stockfish's), 0 before your move, k Stockfish line move k
+  // flash: a wrong first try shown applied for a moment before the board resets
+  const st = { revealed: false, you: null, wrong: null, attempts: 0, ok: false, step: 0, hint: false, nh: 0, committed: false, saved: null, flash: null };
   const levels = hintLevels(d.hints); // progressive hints available for this position (empty without work/hints.jsonl)
   const hintsUsed = () => (levels.length ? st.nh : st.hint ? 1 : 0);
   const result = () => ({ ok: st.ok, attempts: st.attempts, hints: hintsUsed() });
@@ -386,14 +389,29 @@ async function mountStudy(slot, summary, opts = {}) {
   const prevMove = d.ply > 0 && g.uci ? g.uci[d.ply - 1] : null;
   const side = cap(d.color);
   const san = (u) => d.legal[u] || u;
+  const nLine = d.pv_uci.length;
+  // the board after one of your moves: the bundle's own boards for Stockfish's and the game move, else play it here
+  function after(uci) {
+    if (uci === d.best_uci && d.pv_fens[0]) return d.pv_fens[0];
+    if (uci === d.played_uci && d.played_fen) return d.played_fen;
+    try { return S.applyUci(d.fen, uci); } catch { return d.fen; }
+  }
+  const onLine = () => st.you === d.best_uci && nLine > 0; // your move is Stockfish line move 1
+  const ownStep = () => !!st.you && !onLine(); // your move gets its own board (step -1)
+  const isYours = (k) => (k === -1 && ownStep()) || (k === 1 && onLine());
 
   function drawBoard() {
-    if (!st.revealed) {
+    if (!st.revealed && st.flash) {
+      board.set({ fen: after(st.flash), last: st.flash });
+      board.setInput(null, null);
+    } else if (!st.revealed) {
       board.set({ fen: d.fen, last: prevMove, hint: st.hint && d.best_uci ? d.best_uci.slice(0, 2) : null, arrows: st.wrong ? [[st.wrong, "wrong"]] : [] });
       board.setInput(d.legal, onUserMove);
     } else {
       board.setInput(null, null);
-      if (st.step === 0) {
+      if (st.step === -1) {
+        board.set({ fen: after(st.you), last: st.you });
+      } else if (st.step === 0) {
         const arrows = [[d.played_uci, "played"], [d.best_uci, "best"]];
         if (st.wrong && st.wrong !== d.best_uci && st.wrong !== d.played_uci && st.wrong !== st.you) arrows.unshift([st.wrong, "wrong"]);
         if (st.you && st.you !== d.best_uci && st.you !== d.played_uci) arrows.push([st.you, "you"]);
@@ -403,11 +421,15 @@ async function mountStudy(slot, summary, opts = {}) {
       }
     }
     $(".linectl", root).hidden = !st.revealed;
-    $(".stepinfo", root).textContent = st.revealed ? (st.step ? `move ${st.step}/${d.pv_uci.length}` : "position before your move") : "";
+    $(".stepinfo", root).textContent = !st.revealed ? ""
+      : isYours(st.step) ? `Your move: ${san(st.you)}` : st.step === 0 ? "Before your move" : `Stockfish line ${st.step}/${nLine}`;
     $$(".pv button", root).forEach((b) => b.classList.toggle("on", +b.dataset.step === st.step));
     const tried = st.you && st.you !== d.best_uci && st.you !== d.played_uci;
-    $(".legend", root).innerHTML = st.revealed
+    const nextArrow = st.step > 0 && d.pv_uci[st.step];
+    $(".legend", root).innerHTML = st.revealed && st.step === 0
       ? `<span><i style="background:#15a12b"></i>Stockfish</span><span><i style="background:#d93b3b"></i>your game move</span>${tried ? `<span><i style="background:#2f7ed8"></i>your try</span>` : ""}`
+      : st.revealed ? `${nextArrow ? `<span><i style="background:#15a12b;opacity:.6"></i>Stockfish's next move</span>` : ""}${isYours(st.step) ? `<span>◀ compare with Stockfish's move</span>` : ""}`
+      : st.flash ? `<span>Not quite — resetting the board…</span>`
       : st.wrong ? `<span><i style="background:#2f7ed8;opacity:.45"></i>your first try</span><span>Drag or click a piece for your second try.</span>`
       : `<span>Drag or click a piece to answer.</span>`;
   }
@@ -416,11 +438,17 @@ async function mountStudy(slot, summary, opts = {}) {
     st.attempts++;
     if (uci === d.best_uci) { st.you = uci; st.ok = true; reveal(); return; }
     if (st.attempts >= MAX_ATTEMPTS) { st.you = uci; reveal(); return; }
-    st.wrong = uci; // first miss: say so, reset the board, keep the try visible faintly
+    // first miss: say so, show the try on the board for a moment, then reset it (the try stays visible faintly)
+    st.wrong = uci; st.flash = uci;
     drawPanel(); drawBoard();
+    setTimeout(() => { if (st.flash !== uci) return; st.flash = null; if (!st.revealed) drawBoard(); }, WRONG_FLASH_MS);
   }
-  function reveal() { if (st.revealed) return; st.revealed = true; st.step = 0; drawPanel(); drawBoard(); }
-  function stepTo(k) { if (!st.revealed) return; st.step = Math.max(0, Math.min(d.pv_uci.length, k)); drawBoard(); }
+  // after a move the board shows it played (your move); Show answer without one opens on the position before it
+  function reveal() { if (st.revealed) return; st.revealed = true; st.flash = null; st.step = !st.you ? 0 : onLine() ? 1 : -1; drawPanel(); drawBoard(); }
+  function stepTo(k) { if (!st.revealed) return; st.step = Math.max(ownStep() ? -1 : 0, Math.min(nLine, k)); drawBoard(); }
+  // ◀ from your move goes to the position before it (and from there back to your move); ▶ plays Stockfish's line
+  const stepPrev = () => stepTo(st.step === -1 ? 0 : st.step === 0 && ownStep() ? -1 : st.step - 1);
+  const stepNext = () => stepTo(st.step === -1 ? 1 : st.step + 1);
 
   function verdict() {
     const best = `<b>${esc(d.best_san)}</b>`;
@@ -451,6 +479,7 @@ async function mountStudy(slot, summary, opts = {}) {
         const ply = d.ply + i, num = ply % 2 === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}.</span>` : i === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}…</span>` : "";
         return `${num}<button data-step="${i + 1}">${esc(s)}</button>`;
       }).join("");
+      const mine = ownStep() ? `<button data-step="-1" title="The board after your move">yours: ${esc(san(st.you))}</button>` : "";
       const hasEx = d.explain && !(d.explain.source === "guided" && d.explain.match === "none");
       const pref = store.get(FULL_KEY, null), open = pref ?? !d.hints; // without hints the prose is the only explanation
       const full = hasEx
@@ -458,7 +487,7 @@ async function mountStudy(slot, summary, opts = {}) {
         : `<div class="card">${explainHtml(d)}</div>`;
       P.innerHTML = `${answerCard()}
         <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ under the board<span class="keyhint">, or ← →,</span> to play it)</span></h3>
-        <div class="pv"><button data-step="0">start</button>${pv}</div>
+        <div class="pv">${mine}<button data-step="0">start</button>${pv}</div>
         <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
         <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div>
         <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${d.classification}">${esc(d.classification)}</span></div></div></div>
@@ -538,7 +567,7 @@ async function mountStudy(slot, summary, opts = {}) {
     b.blur(); // so Enter / Space go to the shortcuts, not back to this button
     if (b.dataset.step != null) stepTo(+b.dataset.step);
     else if (b.dataset.g) commit(+b.dataset.g);
-    else ({ prev: () => stepTo(st.step - 1), next: () => stepTo(st.step + 1), flip: () => board.flip(), reveal, hint: nextHint,
+    else ({ prev: stepPrev, next: stepNext, flip: () => board.flip(), reveal, hint: nextHint,
             go: () => commit(S.suggestGrade(result())), skip, unretire }[b.dataset.a] || (() => {}))();
   });
   drawPanel(); drawBoard();
@@ -553,8 +582,8 @@ async function mountStudy(slot, summary, opts = {}) {
       else if (k === "Enter" || k === "n" || k === "N") { if (st.revealed) { e.preventDefault(); commit(S.suggestGrade(result())); } }
       else if (/^[1-4]$/.test(k)) commit(+k);
       else if (k === "s" || k === "S") skip();
-      else if (k === "ArrowRight") stepTo(st.step + 1);
-      else if (k === "ArrowLeft") stepTo(st.step - 1);
+      else if (k === "ArrowRight") stepNext();
+      else if (k === "ArrowLeft") stepPrev();
       else if (k === "h" || k === "H") nextHint();
       else if (k === "f" || k === "F") board.flip();
     },
