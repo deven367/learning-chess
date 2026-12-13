@@ -1,7 +1,7 @@
 """Batch chess-position explanations with princeton-nlp/queen_pawn-8 (one model load).
 
-Run with the MODEL venv python on a GPU node:
-    /data/user/demistry/models/queen_pawn-8/.venv/bin/python queen/batch_explain.py \
+Run with the queen runtime venv (queen/pyproject.toml, CUDA 12) on a GPU node:
+    queen/qpython.sh queen/batch_explain.py \
         --input in.jsonl --output out.jsonl
 
 Input  (JSONL): {"id": str, "fen": str, "history": [prior FENs, chronological, excluding fen]}
