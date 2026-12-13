@@ -1,0 +1,14 @@
+# User game data (re-fetchable from the public chess.com API)
+data/
+# Analysis outputs
+reports/out/
+work/
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# Engines / model weights
+bin/
+models/
+*.safetensors
