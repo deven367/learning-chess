@@ -6,16 +6,17 @@ Run with the MODEL venv python on a GPU node (see guided.sbatch):
 
 The model is steered, not trusted: Stockfish's `best_uci` from the input is the target.
 Each position runs through a schedule of sampling stages (`--schedule`, default
-"native:4,native:16"):
+"hint:4,hint:8,native:8"; see README for the pilot that chose it):
 
   native:k   k samples with the model's own prompt (inference_config.json), distinct
              seeds; best-of-k rejection sampling on the parsed BEST_MOVE.
   hint:k     k samples with a prompt naming the target move in the model's POV tokens
              ("... explain why <PIECE_MK><SQUARE_36><SQUARE_45> is the best move ...").
+  hintb:k    the native prompt + " The best move is <tokens>." (pilot only; weaker prose)
 
 A position moves on to the next stage only while it has no sample whose BEST_MOVE equals
-the target (`--until exact`, default) or no such sample that also mentions the played move
-(`--until exact_played`). `--no-early-stop` runs every stage for every position (pilot).
+the target and that also mentions the player's move (`--until exact_played`, default), or
+no exact sample at all (`--until exact`). `--no-early-stop` runs every stage for every position (pilot).
 The chosen sample is ranked by: tier (exact > near > none), mentions of the played move,
 finish_reason == "stop", lower win% gap, then generation order.
 
@@ -84,23 +85,28 @@ def sample_seed(base_seed, rec, ply, method, i):
 
 # --------------------------------------------------------------------------- Stockfish
 
-def stockfish_all(path, boards, depth, multipv, workers, threads):
-    """MultiPV analysis of each board from the side to move: [{uci, cp, win}] best first."""
-    import queue
-    import chess.engine
-    pool, opened = queue.Queue(), []
-    for _ in range(max(1, workers)):
-        eng = chess.engine.SimpleEngine.popen_uci(str(path))
-        eng.configure({'Threads': threads, 'Hash': 256})
-        opened.append(eng)
-        pool.put(eng)
+class StockfishPool:
+    """MultiPV analysis from the side to move ([{uci, cp, win}], best first), run on
+    `workers` engine processes in the background so it overlaps model load and decoding."""
 
-    def one(board):
-        eng = pool.get()
+    def __init__(self, path, depth, multipv, workers, threads):
+        import queue
+        import chess.engine
+        self.limit, self.multipv = chess.engine.Limit(depth=depth), multipv
+        self.idle, self.engines = queue.Queue(), []
+        for _ in range(max(1, workers)):
+            eng = chess.engine.SimpleEngine.popen_uci(str(path))
+            eng.configure({'Threads': threads, 'Hash': 256})
+            self.engines.append(eng)
+            self.idle.put(eng)
+        self.ex = ThreadPoolExecutor(len(self.engines))
+
+    def _one(self, board):
+        eng = self.idle.get()
         try:
-            infos = eng.analyse(board, chess.engine.Limit(depth=depth), multipv=multipv)
+            infos = eng.analyse(board, self.limit, multipv=self.multipv)
         finally:
-            pool.put(eng)
+            self.idle.put(eng)
         rows = []
         for info in infos:
             if not info.get('pv'):
@@ -109,11 +115,12 @@ def stockfish_all(path, boards, depth, multipv, workers, threads):
             rows.append({'uci': info['pv'][0].uci(), 'cp': cp, 'win': round(winp(cp), 2)})
         return rows
 
-    try:
-        with ThreadPoolExecutor(len(opened)) as ex:
-            return list(ex.map(one, boards))
-    finally:
-        for eng in opened:
+    def submit(self, board):
+        return self.ex.submit(self._one, board.copy(stack=False))
+
+    def close(self):
+        self.ex.shutdown()
+        for eng in self.engines:
             eng.quit()
 
 
@@ -267,8 +274,8 @@ def main():
     p.add_argument('--model-dir', type=Path, default=DEFAULT_MODEL_DIR)
     p.add_argument('--input', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--schedule', default='native:4,native:16')
-    p.add_argument('--until', choices=['exact', 'exact_played'], default='exact',
+    p.add_argument('--schedule', default='hint:4,hint:8,native:8')
+    p.add_argument('--until', choices=['exact', 'exact_played'], default='exact_played',
                    help='stop sampling a position once it has such a sample')
     p.add_argument('--no-early-stop', action='store_true', help='run every stage for every position')
     p.add_argument('--dump-samples', type=Path, help='also append every sample + its assessment here')
@@ -343,11 +350,20 @@ def main():
         print(json.dumps({'processed': 0, 'invalid': len(errors), 'skipped_done': n_in - len(errors)}))
         return
 
-    # Stockfish runs on the CPUs while the model loads.
-    sf_pool = ThreadPoolExecutor(1)
-    t_sf = time.perf_counter()
-    sf_future = sf_pool.submit(stockfish_all, args.stockfish, [t['board'] for t in todo],
-                               args.sf_depth, args.sf_multipv, args.sf_workers, args.sf_threads)
+    # Stockfish runs on the CPUs while the model loads and decodes; results are awaited
+    # only when a position's first samples are assessed.
+    sf = StockfishPool(args.stockfish, args.sf_depth, args.sf_multipv, args.sf_workers, args.sf_threads)
+    for t in todo:
+        t['sf_future'] = sf.submit(t['board'])
+        t['samples'] = []
+
+    def near_of(t):
+        if 'near' not in t:
+            rows = t['sf'] = t.pop('sf_future').result()
+            top = rows[0]['win'] if rows else None
+            t['near'] = {r['uci']: round(top - r['win'], 2) for r in rows
+                         if r['uci'] != t['target'].uci() and top - r['win'] <= args.near_win}
+        return t['near']
 
     import torch
     if not torch.cuda.is_available():
@@ -361,17 +377,6 @@ def main():
         enforce_eager=True, use_v1_vllm=True)
     load_s = time.perf_counter() - t0
     log(f'model loaded in {load_s:.1f}s on {torch.cuda.get_device_name()}')
-    sf_rows = sf_future.result()
-    sf_s = time.perf_counter() - t_sf
-    sf_pool.shutdown()
-    log(f'stockfish depth {args.sf_depth} multipv {args.sf_multipv} on {len(todo)} positions: '
-        f'{sf_s:.1f}s wall (overlapped with model load)')
-    for t, rows in zip(todo, sf_rows):
-        t['sf'] = rows
-        top = rows[0]['win'] if rows else None
-        t['near'] = {r['uci']: round(top - r['win'], 2) for r in rows
-                     if r['uci'] != t['target'].uci() and top - r['win'] <= args.near_win}
-        t['samples'] = []
 
     def satisfied(t):
         for s in t['samples']:
@@ -417,7 +422,7 @@ def main():
                          'finish_reason': g.get('finish_reason'), 'generated_tokens': len(g['token_ids']),
                          'order': len(t['samples'])}
                     s['assess'] = assess(g['text'], t['board'], t['target'].uci(), rec.get('played_uci'),
-                                         t['near'], an)
+                                         near_of(t), an)
                     t['samples'].append(s)
                     n_gens += 1
                     n_tokens += s['generated_tokens']
@@ -445,12 +450,13 @@ def main():
         log(f'chunk {start // args.chunk + 1}: {len(chunk)} positions in {dt:.1f}s '
             f'({60 * len(chunk) / dt:.1f} pos/min); {n_done}/{len(todo)} done; tiers so far {dict(tiers)}')
     gen_s = time.perf_counter() - t_gen
+    sf.close()
     out.close()
     if dump:
         dump.close()
     summary = {'processed': n_done, 'invalid': len(errors), 'skipped_done': n_in - len(todo) - len(errors),
                'tiers': dict(tiers), 'samples': n_gens, 'mean_samples_per_position': round(n_gens / n_done, 2),
-               'model_load_s': round(load_s, 1), 'stockfish_s': round(sf_s, 1), 'generate_s': round(gen_s, 1),
+               'model_load_s': round(load_s, 1), 'generate_s': round(gen_s, 1),
                'job_python_s': round(time.perf_counter() - t_job, 1),
                'positions_per_min': round(60 * n_done / gen_s, 2), 'generated_tokens': n_tokens,
                'tokens_per_s': round(n_tokens / gen_s, 1), 'gpu': torch.cuda.get_device_name(),
