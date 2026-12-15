@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from unblunder import engine as eng
 from unblunder import refresh as rf
 from unblunder.cli import main
-from unblunder.engine import find_stockfish
+from unblunder.games import load_games
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
 REPO = Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ TOP_KEYS = {"name", "occurrences", "games", "points_per_100", "trend", "arrow", 
 
 def _stockfish():
     try:
-        return find_stockfish(str(REPO / "bin" / "stockfish"))
+        return eng.find_stockfish(str(REPO / "bin" / "stockfish"))
     except SystemExit:
         return None
 
@@ -80,6 +81,115 @@ def test_quiet_prints_only_the_summary(first_run, capsys):
     main(["refresh", *args, "--quiet"])
     out = capsys.readouterr().out
     assert "already cached" in out.splitlines()[0] and "all 18 games already cached" not in out
+
+
+@pytest.mark.parametrize("failure", ["write", "replace", "startup"])
+def test_refresh_review_failure_preserves_publication(first_run, tmp_path, monkeypatch, capsys, failure):
+    src, args = first_run
+    args = [str(tmp_path / Path(a).name) if a in {str(src / d) for d in ("work", "out", "dist")} else a for a in args]
+    args[args.index("--workers") + 1] = "1"
+    for directory in ("work", "out", "dist"):
+        shutil.copytree(src / directory, tmp_path / directory)
+
+    work, dist = tmp_path / "work", tmp_path / "dist"
+    completed, failed = load_games(src / "data/martin9987/archives", "martin9987")[-2:]
+    completed_cache, failed_cache = (eng.cache_path(work, g.uuid) for g in (completed, failed))
+    completed_cache.unlink()
+    failed_cache.unlink()
+    previous = {dist / name: (dist / name).read_bytes() for name in ("data/patterns.json", "report.html", "patterns.html")}
+    insights = dist / "data/insights.json"
+    previous_insights = json.loads(insights.read_text())
+
+    message = f"simulated {failure} error"
+    write_text, replace = Path.write_text, Path.replace
+
+    def fail_write(path, data, *args, **kwargs):
+        if path.parent == failed_cache.parent and path.suffix == ".tmp" and json.loads(data)["uuid"] == failed.uuid:
+            write_text(path, data[:5], *args, **kwargs)
+            raise OSError(message)
+        return write_text(path, data, *args, **kwargs)
+
+    def fail_replace(path, target):
+        if target == failed_cache:
+            assert json.loads(path.read_text())["uuid"] == failed.uuid
+            raise OSError(message)
+        return replace(path, target)
+
+    def fail_start(*args, **kwargs):
+        raise OSError(message)
+
+    if failure == "write":
+        monkeypatch.setattr(Path, "write_text", fail_write)
+    elif failure == "replace":
+        monkeypatch.setattr(Path, "replace", fail_replace)
+    else:
+        monkeypatch.setattr(eng.chess.engine.SimpleEngine, "popen_uci", fail_start)
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        main(["refresh", *args, "--quiet"])
+    assert exc.value.code == 1
+    output = capsys.readouterr()
+    assert "FAILED at step 'review'" in output.err and message in output.err
+    assert "published" not in output.out
+    after = json.loads(insights.read_text())
+    if failure != "startup":
+        assert failed.uuid in output.err and failed.uuid in after["status_detail"]
+        assert json.loads(completed_cache.read_text())["uuid"] == completed.uuid
+    assert after == {**previous_insights, "last_refresh_status": "failed: review", "status_detail": after["status_detail"]}
+    assert message in after["status_detail"]
+    for path, data in previous.items():
+        assert path.read_bytes() == data
+    assert not failed_cache.exists()
+    assert not list(failed_cache.parent.glob("*.tmp"))
+
+
+def test_review_accounts_for_partial_failure_with_quiet_logging(first_run, tmp_path, monkeypatch, capsys):
+    src, args = first_run
+    games = load_games(src / "data/martin9987/archives", "martin9987")[:3]
+    cached, good, bad = games
+    cache = eng.cache_path(tmp_path, cached.uuid)
+    cache.parent.mkdir()
+    shutil.copyfile(eng.cache_path(src / "work", cached.uuid), cache)
+    analyse_game = eng.analyse_game
+
+    def fail_analysis(engine, game, settings):
+        if game.uuid == bad.uuid:
+            raise ValueError("invalid PGN")
+        return analyse_game(engine, game, settings)
+
+    monkeypatch.setattr(eng, "analyse_game", fail_analysis)
+    capsys.readouterr()
+    stats = eng.review_games(games, tmp_path, args[args.index("--engine") + 1], eng.Settings(depth=6),
+                             workers=2, log=lambda *_: None)
+    assert (stats["games"], stats["cached"], stats["reviewed"], stats["failed"]) == (3, 1, 1, 1)
+    assert stats["positions"] == len(good.moves_and_clocks[0]) + 1 and stats["seconds"] > 0
+    assert len(stats["errors"]) == 1 and bad.uuid in stats["errors"][0] and "invalid PGN" in stats["errors"][0]
+    assert eng.load_review(tmp_path, good.uuid) is not None and eng.load_review(tmp_path, bad.uuid) is None
+    output = capsys.readouterr()
+    assert not output.out
+    assert "1 of 2 uncached games failed" in output.err and bad.uuid in output.err and "invalid PGN" in output.err
+
+
+def test_review_cli_preserves_old_cache_on_replace_failure(first_run, tmp_path, monkeypatch):
+    src, args = first_run
+    data, work = src / "data", tmp_path / "work"
+    game = load_games(data / "martin9987/archives", "martin9987")[-1]
+    cache = eng.cache_path(work, game.uuid)
+    cache.parent.mkdir(parents=True)
+    old = eng.cache_path(src / "work", game.uuid).read_bytes()
+    cache.write_bytes(old)
+
+    def fail_replace(path, target):
+        assert target == cache
+        raise OSError("simulated replace error")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(SystemExit, match=f"review: .*{game.uuid}.*simulated replace error"):
+        main(["review", "--data", str(data), "--work", str(work), "--last", "1", "--workers", "1",
+              "--engine", args[args.index("--engine") + 1], "--depth", "5", "--force"])
+    assert cache.read_bytes() == old
+    assert list(cache.parent.iterdir()) == [cache]
 
 
 def test_lock_prevents_overlap(first_run, capsys):

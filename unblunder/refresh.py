@@ -29,7 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import asset_path
-from .engine import Settings, cache_path, find_stockfish, review_games
+from .engine import ReviewError, Settings, cache_path, find_stockfish, review_games
 from .games import detect_user, load_games
 from .patterns import practice_display
 
@@ -357,7 +357,7 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         insights = build_insights(pj, stats, tc, new_games, status, detail)
         written = publish(Path(args.publish), work, out, insights, log)
         timings["publish"] = time.perf_counter() - t
-    except (StepError, SystemExit, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
+    except (StepError, ReviewError, SystemExit, OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
         msg = e.code if isinstance(e, SystemExit) and e.code not in (None, 0) else str(e) or type(e).__name__
         print(f"refresh: FAILED at step '{step}': {msg}", file=sys.stderr)
         if step in ("review", "patterns", "report", "publish") and Path(args.publish).is_dir():

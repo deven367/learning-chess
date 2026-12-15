@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from .analysis import analyze_game
-from .engine import Settings, find_stockfish, load_review, review_games
+from .engine import ReviewError, Settings, find_stockfish, load_review, review_games
 from .extract import critical_positions, read_jsonl, write_jsonl, write_puzzles
 from .games import detect_user, load_games
 from . import asset_path, report
@@ -45,7 +45,10 @@ def cmd_review(args):
     _, games = _games(args)
     settings = Settings(depth=args.depth, nodes=args.nodes, hash_mb=args.hash)
     print(f"review: {len(games)} {args.time_class} games, {settings.key()}, {args.workers} workers")
-    st = review_games(games, Path(args.work), find_stockfish(args.engine), settings, args.workers, args.force)
+    try:
+        st = review_games(games, Path(args.work), find_stockfish(args.engine), settings, args.workers, args.force)
+    except (ReviewError, OSError) as e:
+        raise SystemExit(f"review: {e}") from e
     if st["reviewed"]:
         print(f"review: {st['reviewed']} new games ({st['cached']} cached), {st['positions']} positions in "
               f"{st['seconds']:.1f}s = {st['positions'] / st['seconds']:.0f} pos/s, {st['reviewed'] / st['seconds'] * 60:.1f} games/min")
