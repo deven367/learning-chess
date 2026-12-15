@@ -1,39 +1,102 @@
 #!/usr/bin/env bash
-# Download the official Stockfish Linux x86-64 release binary into bin/stockfish.
-# Idempotent: skips the download when bin/stockfish already runs. Prints the version.
+# Download the official Stockfish release binary for Linux or macOS into bin/stockfish.
 #   STOCKFISH_TAG=sf_17.1 bash scripts/get_stockfish.sh   # pin a release (default: latest)
 #   FORCE=1 bash scripts/get_stockfish.sh                 # re-download
-# Asset choice: an explicit AVX2 build (sf_17.x: stockfish-ubuntu-x86-64-avx2.tar) if the release
-# has one, else the x86-64 "universal" build (sf_19+), which dispatches to AVX2/AVX-512 at runtime.
+#   bash scripts/get_stockfish.sh --print-asset          # print the selected download URL
 set -euo pipefail
-cd "$(dirname "$0")/.."
-BIN=bin/stockfish
+repo=$(cd "$(dirname "$0")/.." && pwd)
+BIN="$repo/bin/stockfish"
 TAG="${STOCKFISH_TAG:-latest}"
+
+print_asset=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--print-asset) print_asset=true ;;
+  *) echo "usage: $0 [--print-asset]" >&2; exit 2 ;;
+esac
+
+os="${STOCKFISH_OS:-$(uname -s)}"
+arch="${STOCKFISH_ARCH:-$(uname -m)}"
+case "$os/$arch" in
+  Darwin/arm64)
+    patterns=('stockfish-macos-universal\.tar(\.gz)?$'
+              'stockfish-macos-m1-apple-silicon\.tar(\.gz)?$'
+              'stockfish-macos-.*(arm64|apple-silicon).*\.tar(\.gz)?$') ;;
+  Darwin/x86_64)
+    patterns=('stockfish-macos-universal\.tar(\.gz)?$'
+              'stockfish-macos-x86-64-avx2\.tar(\.gz)?$'
+              'stockfish-macos-x86-64\.tar(\.gz)?$') ;;
+  Linux/x86_64|Linux/amd64)
+    patterns=('stockfish-(ubuntu|linux)-x86-64-avx2\.tar(\.gz)?$'
+              'stockfish-linux-x86-64-universal\.tar(\.gz)?$'
+              'stockfish-(ubuntu|linux)-x86-64\.tar(\.gz)?$') ;;
+  Linux/aarch64|Linux/arm64)
+    patterns=('stockfish-linux-arm64-universal\.tar(\.gz)?$'
+              'stockfish-(ubuntu|linux)-(arm64|aarch64).*\.tar(\.gz)?$') ;;
+  *) echo "unsupported Stockfish platform: $os/$arch" >&2; exit 1 ;;
+esac
 
 version() { "$BIN" quit </dev/null | head -1; }
 
-if [[ -x "$BIN" && -z "${FORCE:-}" ]] && version >/dev/null 2>&1; then
-  echo "already installed: $BIN"; version; exit 0
+if ! "$print_asset" && [[ -x "$BIN" && -z "${FORCE:-}" ]] && version >/dev/null 2>&1; then
+  echo "already installed: bin/stockfish"
+  version
+  exit 0
 fi
 
-api=https://api.github.com/repos/official-stockfish/Stockfish/releases
-[[ "$TAG" == latest ]] && url="$api/latest" || url="$api/tags/$TAG"
-json=$(curl -fsSL -A 'chess-learning-setup/1.0' "$url")
-asset=$(python3 -c '
-import json, re, sys
-names = {a["name"]: a["browser_download_url"] for a in json.load(sys.stdin)["assets"]}
-for pat in (r"(ubuntu|linux)-x86-64-avx2\.tar", r"linux-x86-64-universal\.tar"):
-    hit = [u for n, u in names.items() if re.search(pat, n)]
-    if hit: print(hit[0]); break
-else: sys.exit("no x86-64 avx2/universal Linux asset in release")
-' <<<"$json")
+if [[ -n "${PYTHON:-}" ]] && python=$(command -v "$PYTHON") && [[ -f "$python" && -x "$python" ]]; then
+  :
+elif [[ -x "$repo/.venv/bin/python" ]]; then
+  python="$repo/.venv/bin/python"
+elif python3 -c 'import json' >/dev/null 2>&1; then
+  python=python3
+else
+  echo 'Python 3 is required to read the Stockfish release. Run `uv sync` or set PYTHON to a working Python 3 executable.' >&2
+  exit 1
+fi
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+if [[ -n "${STOCKFISH_RELEASE_JSON:-}" ]]; then
+  json=$(cat "$STOCKFISH_RELEASE_JSON")
+else
+  api=https://api.github.com/repos/official-stockfish/Stockfish/releases
+  [[ "$TAG" == latest ]] && url="$api/latest" || url="$api/tags/$TAG"
+  curl_args=(-fsSL -A 'chess-learning-setup/1.0')
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    curl_args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  fi
+  json=$(curl "${curl_args[@]}" "$url")
+fi
+asset=$("$python" -c '
+import json, re, sys
+
+platform, *patterns = sys.argv[1:]
+assets = json.load(sys.stdin)["assets"]
+for pattern in patterns:
+    for asset in assets:
+        if re.fullmatch(pattern, asset["name"]):
+            print(asset["browser_download_url"])
+            sys.exit(0)
+sys.exit(f"no Stockfish asset for {platform} in release")
+' "$os/$arch" "${patterns[@]}" <<<"$json")
+
+if "$print_asset"; then
+  echo "$asset"
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 echo "downloading $asset"
 curl -fsSL -o "$tmp/sf.tar" "$asset"
 tar -xf "$tmp/sf.tar" -C "$tmp"
-exe=$(find "$tmp" -type f -name 'stockfish-*' ! -name '*.*' | head -1)
-[[ -n "$exe" ]] || { echo "binary not found in archive" >&2; exit 1; }
-mkdir -p bin
+exe=$(find "$tmp" -type f \( -name stockfish -o -name 'stockfish-*' \) ! -name '*.*' -print | sed -n '1p')
+if [[ -z "$exe" ]]; then
+  echo "binary not found in archive" >&2
+  exit 1
+fi
+mkdir -p "$repo/bin"
 install -m 755 "$exe" "$BIN"
+if [[ "$os" == Darwin ]]; then
+  command -v xattr >/dev/null 2>&1 && xattr -d com.apple.quarantine "$BIN" 2>/dev/null || true
+fi
 version

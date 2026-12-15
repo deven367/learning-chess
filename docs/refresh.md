@@ -75,3 +75,22 @@ systemctl --user list-timers learning-chess-refresh.timer
 systemctl --user start learning-chess-refresh.service     # run it now
 journalctl --user -u learning-chess-refresh.service -e    # last run's summary
 ```
+
+## macOS launchd user agent
+
+The launchd agent runs `refresh --quiet` every Monday at 06:00. Install it from the repository root after setting up your player with `start`.
+
+```bash
+uv sync
+mkdir -p "$HOME/Library/LaunchAgents" work
+agent="$HOME/Library/LaunchAgents/io.stilltrying.learning-chess.refresh.plist"
+domain="gui/$(id -u)"
+job="$domain/io.stilltrying.learning-chess.refresh"
+repo=$(printf '%s\n' "$PWD" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/[\\&|]/\\&/g')
+sed "s|__REPO__|$repo|g" deploy/launchd/io.stilltrying.learning-chess.refresh.plist > "$agent"
+launchctl bootstrap "$domain" "$agent"
+launchctl kickstart "$job"  # run it now
+tail -n 30 work/refresh.log  # check the log after it starts
+```
+
+To unload the agent and remove its scheduled job, run `launchctl bootout "$job"` and `rm "$agent"` in the same shell.

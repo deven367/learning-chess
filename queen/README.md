@@ -31,6 +31,7 @@ Run from a compute node, so uv and HF caches go to `/scratch/local/demistry/.cac
 
 ```bash
 cd /data/user/demistry/chess-learning
+mkdir -p work/logs
 srun -A cogneuroai -p general --gres=gpu:L40S:1 --cpus-per-task=8 --mem=64G --time=01:00:00 \
   zsh -c 'queen/setup_lair.sh' > work/logs/setup_lair.log 2>&1
 ```

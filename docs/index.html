@@ -512,7 +512,7 @@
           What you need to run it
           <svg class="icon plus" aria-hidden="true"><use href="#plus"/></svg>
         </summary>
-        <p>Install Git and <a href="https://docs.astral.sh/uv/">uv</a>. On Linux x86-64, <code>start</code> downloads Stockfish if needed. On other systems, install Stockfish first with <code>brew install stockfish</code> on macOS or <code>sudo apt install stockfish</code> on Debian or Ubuntu.</p>
+        <p>Install Git and <a href="https://docs.astral.sh/uv/">uv</a>. If Stockfish is missing, <code>start</code> downloads it to <code>bin/</code> on Linux (x86-64 / ARM64) and macOS (Apple Silicon &amp; Intel). For other platforms or offline setup, use a separately installed Stockfish (<code>brew install stockfish</code> on macOS or <code>sudo apt install stockfish</code> on Debian or Ubuntu) or pass <code>--engine PATH</code>.</p>
       </details>
       <details>
         <summary>

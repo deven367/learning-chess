@@ -1,12 +1,19 @@
 [project]
 name = "chess-learning"
 version = "0.1.0"
-description = "Turn a chess.com game archive into a Stockfish-backed improvement plan"
+description = "Find recurring tactical mistakes in Chess.com and Lichess games with Stockfish"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = ["chess", "stockfish", "lichess", "chess-com", "chess-training"]
 dependencies = ["chess>=1.11"]
+
+[project.urls]
+Homepage = "https://stilltrying.io/learning-chess/"
+Repository = "https://github.com/deven367/learning-chess"
+Issues = "https://github.com/deven367/learning-chess/issues"
+Documentation = "https://github.com/deven367/learning-chess/tree/main/docs"
 
 [project.scripts]
 chess-learning = "chess_learning.cli:main"

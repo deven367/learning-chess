@@ -32,7 +32,7 @@ Cheap and incremental. Patterns read the cached Stockfish review. The only extra
 
 ## Outputs
 
-- `reports/out/patterns.md`: a one-page "top patterns to practise on chess.com this month" for your phone. It shows the top 3 repeated patterns with where to practise (a chess.com theme when one likely exists, otherwise a free lichess theme), one over-the-board habit and two recent examples each.
+- `reports/out/patterns.md`: a one-page "top patterns to practice on chess.com (or lichess) this month" for your phone, titled for the site your games came from. It shows the top 3 repeated patterns with where to practise (a chess.com theme when one likely exists, otherwise a free lichess theme), one over-the-board habit and two recent examples each.
 - `work/patterns.json` (`schema_version` 1), for a dashboard or Glance widget:
   - `summary.top_repeated[]`: `{key, name, occurrences, missed, allowed, games, points_per_100, trend, arrow, chesscom_themes, chesscom_status, lichess_theme, lichess_url, advice}`.
   - `patterns[]` (ranked): `{key, name, rank, rank_score, occurrences, games, missed{…}, allowed{…}, wp_lost_total, wp_lost_mean, share_of_errors, points_per_100, chance_per_100, trend{recent_per100, prior_per100, recent_count, prior_count, z, direction, arrow}, repeated, mostly, variants, monthly[{month, games, count, per100}], examples[≤5], practice{chesscom{themes, status, removed}, lichess{theme, url}, chesscom_themes, chesscom_status, lichess_theme, lichess_url, habit, checklist, line}}`.
