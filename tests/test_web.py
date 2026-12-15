@@ -1,11 +1,13 @@
 """Study-app bundle export on the fixture archives with a fake (deterministic, Stockfish-free) review cache."""
 
 import json
+import shutil
 from pathlib import Path
 
 import chess
 import pytest
 
+from unblunder import web
 from unblunder.cli import main
 from unblunder.games import load_games
 from unblunder.web import build_bundle, explanation, mentions_move, split_sections
@@ -58,6 +60,10 @@ def _load(out: Path, name: str):
     return json.loads((out / "data" / name).read_text())
 
 
+def _snapshot(root: Path):
+    return {path.relative_to(root): path.read_bytes() if path.is_file() else None for path in root.rglob("*")}
+
+
 def test_bundle_without_queen(setup):
     tmp, games = setup
     out = tmp / "plain"
@@ -92,6 +98,114 @@ def test_bundle_without_queen(setup):
             assert d["played_uci"] in d["legal"] and (d["best_uci"] is None or d["best_uci"] in d["legal"])
             assert len(d["pv_fens"]) == len(d["pv_uci"]) == len(d["pv_san"])
             assert d["explain"] is None
+
+
+@pytest.mark.parametrize("action", ["build", "serve"])
+def test_rebuild_preserves_published_files(setup, tmp_path, monkeypatch, action):
+    tmp, games = setup
+    out = tmp_path / "dist"
+    options = ["--data", str(FIXTURES), "--work", str(tmp / "work"), "--out", str(out), "--workers", "1"]
+    main(["web", "build", *options])
+    stale = out / "data" / "games" / f"{games[0].uuid}.json"
+    assert stale.is_file()
+    retained = {
+        "data/insights.json": '{"game_count":18}',
+        "data/patterns.json": '{"patterns":[]}',
+        "report.html": "<h1>Report</h1>",
+        "patterns.html": "<h1>Patterns</h1>",
+        "data/custom.json": '{"keep":true}',
+        "data/games/notes.txt": "Study notes",
+        "data/games/backup.json/notes.json": '{"keep":true}',
+    }
+    for name, contents in retained.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+    served = []
+    monkeypatch.setattr(web, "serve", lambda directory, *args, **kw: served.append(directory))
+
+    main(["web", action, *options, "--last", "1"])
+
+    assert served == ([out] if action == "serve" else [])
+    assert [row["uuid"] for row in _load(out, "games.json")] == [games[-1].uuid]
+    assert (out / "data" / "games" / f"{games[-1].uuid}.json").is_file()
+    assert not stale.exists()
+    assert {name: (out / name).read_text() for name in retained} == retained
+
+
+@pytest.mark.parametrize("out", [".", "nested/..", "alias", "data/build", "publish"])
+def test_cli_web_build_rejects_archive_overlap(tmp_path, monkeypatch, out):
+    monkeypatch.chdir(tmp_path)
+    shutil.copytree(FIXTURES, tmp_path / "data")
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "alias").symlink_to(tmp_path, target_is_directory=True)
+    (tmp_path / "publish").mkdir()
+    (tmp_path / "publish" / "data").symlink_to(tmp_path / "data", target_is_directory=True)
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(SystemExit, match="game archives"):
+        main(["web", "build", "--out", out])
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_web_build_protects_resolved_input_archive_dir(tmp_path):
+    source, out = tmp_path / "source", tmp_path / "dist"
+    archives = out / "data" / "months"
+    shutil.copytree(FIXTURES / USER / "archives", archives)
+    (source / USER).mkdir(parents=True)
+    (source / USER / "archives").symlink_to(archives, target_is_directory=True)
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(web.BundleDestinationError, match="game archives"):
+        build_bundle(USER, [], tmp_path / "work", out, data_dir=source)
+
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("layout", [Path(USER), Path("lichess") / USER])
+def test_bundle_rejects_archives_without_data_dir(tmp_path, layout):
+    shutil.copytree(FIXTURES / USER / "archives", tmp_path / "data" / layout / "archives")
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(web.BundleDestinationError, match="game archives"):
+        build_bundle(USER, [], tmp_path / "work", tmp_path)
+
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("failure", ["write", "publish"])
+def test_failed_rebuild_keeps_previous_bundle(setup, tmp_path, monkeypatch, failure):
+    tmp, games = setup
+    out = tmp_path / "dist"
+    build_bundle(USER, games[:1], tmp / "work", out, workers=1)
+    (out / "data" / "insights.json").write_text('{"game_count":1}')
+    before = _snapshot(tmp_path)
+
+    if failure == "write":
+        write = web._write
+
+        def fail_write(path, obj):
+            if path.name == "games.json":
+                path.write_text("[")
+                raise OSError("simulated failed rebuild")
+            return write(path, obj)
+
+        monkeypatch.setattr(web, "_write", fail_write)
+    else:
+        replace = Path.replace
+
+        def fail_replace(path, target):
+            if target == out / "data" / "pieces.json":
+                raise OSError("simulated failed rebuild")
+            return replace(path, target)
+
+        monkeypatch.setattr(Path, "replace", fail_replace)
+
+    with pytest.raises(OSError, match="simulated failed rebuild"):
+        build_bundle(USER, games[1:2], tmp / "work", out, workers=1)
+
+    assert _snapshot(tmp_path) == before
 
 
 def test_guided_preferred_over_unguided(setup, tmp_path):
