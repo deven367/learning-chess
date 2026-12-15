@@ -109,7 +109,7 @@ def offline(monkeypatch):
 
 def test_fetch_writes_archives_stats_and_manifest(tmp_path, offline, capsys):
     assert li.main(["Thibault", "--out", str(tmp_path)]) == 0
-    root = tmp_path / "thibault"
+    root = tmp_path / "lichess" / "thibault"
     manifest = json.loads((root / "manifest.json").read_text())
     assert manifest["site"] == "lichess" and manifest["total_games"] == 3 == sum(manifest["months"].values())
     assert manifest["counts_by_time_class"] == {"rapid": 3}
@@ -127,7 +127,7 @@ def test_second_fetch_is_incremental_and_does_not_duplicate(tmp_path, offline):
     newest = max(g["createdAt"] for g in RAW)
     assert offline[0] == (None, None)  # first run: everything
     assert offline[1][0] == newest // 1000 * 1000 - li.OVERLAP_MS  # then: only since the newest game, with overlap
-    assert len(load_games(tmp_path / "thibault" / "archives", "thibault")) == 3
+    assert len(load_games(tmp_path / "lichess" / "thibault" / "archives", "thibault")) == 3
     li.main(["thibault", "--out", str(tmp_path), "--force"])
     assert offline[2][0] is None
 
@@ -220,7 +220,7 @@ def test_start_runs_everything_and_refresh_stays_inside_the_reviewed_window(tmp_
 
 def test_start_with_an_unknown_user_leaves_nothing_behind(tmp_path, monkeypatch, capsys):
     def failing_fetch(user, d, quiet=False, site=None):
-        (Path(d) / user / "archives").mkdir(parents=True)  # what the chess.com fetcher does before its first request
+        (Path(d) / site / user / "archives").mkdir(parents=True)  # what the chess.com fetcher does before its first request
         return False, "scraper exit 1"
 
     monkeypatch.setattr(rf, "fetch_games", failing_fetch)
@@ -228,4 +228,4 @@ def test_start_with_an_unknown_user_leaves_nothing_behind(tmp_path, monkeypatch,
         main(["start", "nobody-here", "--data", str(tmp_path / "data"), "--work", str(tmp_path / "w"),
               "--out", str(tmp_path / "o"), "--engine", _stockfish() or "/bin/true"])
     assert "no games for nobody-here on chess.com" in str(e.value.code) and "--site lichess" in str(e.value.code)
-    assert not (tmp_path / "data" / "nobody-here").exists()
+    assert not (tmp_path / "data" / "chesscom").exists() and not (tmp_path / "data" / "nobody-here").exists()

@@ -13,19 +13,25 @@ from pathlib import Path
 from .analysis import analyze_game
 from .engine import ReviewError, Settings, find_stockfish, load_review, review_games
 from .extract import critical_positions, read_jsonl, write_jsonl, write_puzzles
-from .games import detect_user, load_games
+from .games import SITE_NAMES, SITES, account_for, find_account, load_games
 from . import asset_path, report
 from .report import build_markdown, render_html
 
 REPO_TEMPLATE = asset_path("reports", "template.html")
 
 
-def _games(args):
-    user = args.user or detect_user(Path(args.data))
-    games = load_games(Path(args.data) / user / "archives", user, args.time_class, args.since, args.last)
+def _account(args):
+    """The player the command is about: --user / --site, or the only one under --data."""
+    return account_for(Path(args.data), args.user, getattr(args, "site", None))
+
+
+def _games(args, acct=None):
+    acct = acct or _account(args)
+    arch = acct.root / "archives"
+    games = load_games(arch, acct.user, args.time_class, args.since, args.last)
     if not games:
-        sys.exit(f"no {args.time_class} games for {user} under {args.data}/{user}/archives")
-    return user, games
+        sys.exit(f"no {args.time_class} games for {acct.user} on {SITE_NAMES.get(acct.site, acct.site)} under {arch}")
+    return acct.user, games
 
 
 def _analyses(games, work):
@@ -116,8 +122,9 @@ def _load_patterns(args) -> dict | None:
 
 
 def cmd_report(args):
-    user, games = _games(args)
-    all_games = load_games(Path(args.data) / user / "archives", user, args.time_class, args.since)
+    acct = _account(args)
+    user, games = _games(args, acct)
+    all_games = load_games(acct.root / "archives", user, args.time_class, args.since)
     analyses = _analyses(games, Path(args.work))
     crit_path = Path(args.work) / "critical_positions.jsonl"
     crit = read_jsonl(crit_path) or critical_positions(analyses)[: args.max]
@@ -157,8 +164,8 @@ def cmd_start(args):
 
     from .refresh import SCRIPTS, fetch_games
 
-    user, data = args.username.strip().lower(), Path(args.data)
-    site_name = {"chesscom": "chess.com", "lichess": "lichess"}[args.site]
+    user, data, site = args.username.strip().lower(), Path(args.data), args.site
+    site_name = SITE_NAMES[site]
     try:
         find_stockfish(args.engine)
     except SystemExit:
@@ -173,27 +180,37 @@ def cmd_start(args):
         args.engine = str(bin_path)
 
     print(f"start: fetching {user}'s games from {site_name}", flush=True)
-    ok, msg = fetch_games(user, data, site=args.site)
-    arch = data / user / "archives"
+    ok, msg = fetch_games(user, data, site=site)
+    # only this site's folder: a failed lichess fetch must not fall back to chess.com games of the same name
+    acct = account_for(data, user, site)
+    arch = acct.root / "archives"
     counts = Counter(g.time_class for g in load_games(arch, user, "all")) if arch.is_dir() else Counter()
     if not counts:
-        for d in (arch, arch.parent):  # a failed first fetch must not leave an empty player behind
+        # a failed first fetch must not leave an empty player (or an empty data/<site>/) behind
+        for d in (arch, acct.root, *((acct.root.parent,) if acct.root.parent != data else ())):
             if d.is_dir() and not any(d.iterdir()):
                 d.rmdir()
+        other = next(s for s in SITES if s != site)
         sys.exit(f"start: no games for {user} on {site_name}" + ("" if ok else f" ({msg})")
-                 + ". Check the spelling, and pass --site lichess for a lichess account.")
+                 + f". Check the spelling, and pass --site {other} for a {SITE_NAMES[other]} account.")
     if not ok:
         print(f"start: WARNING the download did not finish ({msg}); continuing with the games on disk", file=sys.stderr)
     tc = args.time_class
     if not tc:
         tc = counts.most_common(1)[0][0]
         print(f"start: analysing your {tc} games ({counts[tc]} of {sum(counts.values())}); change with --time-class")
-    args.user, args.time_class, args.last = user, tc, args.last or None
+    args.user, args.site, args.time_class, args.last = user, site, tc, args.last or None
 
     t0 = time.perf_counter()
     for step in (cmd_review, cmd_extract, cmd_patterns, *(() if args.no_hints else (cmd_hints,)), cmd_report):
         step(args)
     flag = "" if tc == "rapid" else f" --time-class {tc}"
+    try:  # name the player only when later commands could not find it alone (several players under --data)
+        alone = find_account(data)
+    except SystemExit:
+        alone = None
+    if alone is None or (alone.site, alone.user) != (site, user):
+        flag = f" --user {user} --site {site}{flag}"
     cmd = cli_command()
     print(f"start: done in {time.perf_counter() - t0:.0f}s. {user} on {site_name}, {tc} games")
     print(f"  report      {args.out}/report.html")
@@ -242,7 +259,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--user", help="username (default: the only player under --data)")
-    common.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
+    common.add_argument("--site", choices=SITES, help="chesscom | lichess (default: the site --user's games are from)")
+    common.add_argument("--data", default="data", help="dir holding <site>/<user>/archives/YYYY-MM.json")
     common.add_argument("--work", default="work", help="cache + critical_positions.jsonl dir")
     common.add_argument("--out", default="reports/out", help="report / puzzle output dir")
     common.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | classical | daily | all")
@@ -291,7 +309,7 @@ def main(argv=None):
     st.set_defaults(func=cmd_start, since=None)
     st.add_argument("username", help="your chess.com or lichess username")
     st.add_argument("--site", choices=("chesscom", "lichess"), default="chesscom", help="where you play (default chesscom)")
-    st.add_argument("--data", default="data", help="dir the games are saved under, as <user>/archives/YYYY-MM.json")
+    st.add_argument("--data", default="data", help="dir the games are saved under, as <site>/<user>/archives/YYYY-MM.json")
     st.add_argument("--work", default="work", help="cache + critical_positions.jsonl dir")
     st.add_argument("--out", default="reports/out", help="report / puzzle output dir")
     st.add_argument("--time-class", help="rapid | blitz | bullet | classical | daily (default: the one you play most)")
@@ -300,7 +318,8 @@ def main(argv=None):
     rf = sub.add_parser("refresh", help=cmd_refresh.__doc__)
     rf.set_defaults(func=cmd_refresh)
     rf.add_argument("--user", help="username (default: the only player under --data)")
-    rf.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
+    rf.add_argument("--site", choices=SITES, help="chesscom | lichess (default: the site --user's games are from)")
+    rf.add_argument("--data", default="data", help="dir holding <site>/<user>/archives/YYYY-MM.json")
     rf.add_argument("--work", default="work", help="review cache / patterns dir (also holds work/.refresh.lock)")
     rf.add_argument("--out", default="reports/out", help="report output dir")
     rf.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | classical | daily (default rapid)")
@@ -313,9 +332,9 @@ def main(argv=None):
     rf.add_argument("--nice", type=int, default=10, help="CPU niceness for the run and its engines (default 10)")
     rf.add_argument("--quiet", action="store_true", help="only the final summary (for systemd)")
     web_common = argparse.ArgumentParser(add_help=False)
-    for a in ("--user", "--data", "--work", "--time-class", "--last", "--since"):
+    for a in ("--user", "--site", "--data", "--work", "--time-class", "--last", "--since"):
         act = next(x for x in common._actions if a in x.option_strings)
-        web_common.add_argument(a, default=act.default, type=act.type, help=act.help)
+        web_common.add_argument(a, default=act.default, type=act.type, choices=act.choices, help=act.help)
     web_common.add_argument("--out", default="web/dist", help="bundle output dir")
     web_common.add_argument("--guided", default="work/queen_guided.jsonl",
                             help="LLM explanations of Stockfish's move (preferred when present)")

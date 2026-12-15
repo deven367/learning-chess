@@ -223,7 +223,7 @@ def test_new_games_after_fetch_are_counted(first_run, monkeypatch):
     saved = removed.read_bytes()
     removed.unlink()
 
-    def fake_fetch(user, d, quiet=False):  # the "download" brings the month back
+    def fake_fetch(user, d, quiet=False, site=None):  # the "download" brings the month back
         removed.write_bytes(saved)
         return True, "ok"
 

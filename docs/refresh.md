@@ -9,7 +9,7 @@ uv run unblunder refresh --no-fetch --workers 4 --publish /tmp/dist --quiet
 
 ## Options
 
-`--user` (default: the only player under `--data`), `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
+`--user` (default: the only player under `--data`), `--site` (chesscom or lichess; needed only when one username has games from both sites), `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
 
 ## Behaviour
 

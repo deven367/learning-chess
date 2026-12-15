@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 from . import asset_path
 from .engine import ReviewError, Settings, cache_path, find_stockfish, review_games
-from .games import detect_user, load_games
+from .games import SITE_NAMES, account_for, find_account, load_games
 from .patterns import practice_display
 
 SCRIPTS = asset_path("scripts")
@@ -230,10 +230,15 @@ def mark_failed(publish_dir: Path, step: str, detail: str) -> None:
 
 
 def player_site(data: Path, user: str) -> str:
-    """'lichess' when the lichess fetcher wrote this player's manifest.json, else 'chesscom'."""
+    """The site `user`'s games under `data` come from: data/<site>/<user>/ or a single-site legacy data/<user>/.
+    With nothing on disk, a legacy manifest.json's site, else 'chesscom'. SystemExit when the username is on both
+    sites (pass --site) or its legacy folder mixes them."""
+    acct = find_account(data, user)
+    if acct:
+        return acct.site
     try:
         site = json.loads((Path(data) / user.lower() / "manifest.json").read_text()).get("site")
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         site = None
     return site if site in FETCH_SCRIPTS else "chesscom"
 
@@ -252,9 +257,13 @@ def fetch_games(user: str, data: Path, quiet: bool = False, site: str | None = N
     return True, "ok"
 
 
-def _uuids(data: Path, user: str, time_class: str) -> set[str]:
-    arch = Path(data) / user.lower() / "archives"
-    return {g.uuid for g in load_games(arch, user, time_class)} if arch.is_dir() else set()
+def _uuids(data: Path, user: str, time_class: str, site: str | None = None) -> set[str]:
+    try:
+        acct = find_account(data, user, site)
+    except SystemExit:  # e.g. only a legacy folder that mixes both sites: nothing of this account's yet
+        return set()
+    arch = acct.root / "archives" if acct else None
+    return {g.uuid for g in load_games(arch, user, time_class)} if arch and arch.is_dir() else set()
 
 
 def _top_text(pj: dict) -> list[str]:
@@ -302,15 +311,21 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
 
     try:
         timed("review" if args.no_fetch else "fetch")
-        user = (args.user or detect_user(data)).lower()  # no --user: the only player under --data
+        site = getattr(args, "site", None)
+        if args.user:
+            user = args.user.strip().lower()
+            site = site or player_site(data, user)  # SystemExit when the username is on both sites
+        else:  # the only (site, player) under --data, optionally only --site's
+            acct = account_for(data, None, site)
+            user, site = acct.user, acct.site
         # 1. fetch (a network failure is not fatal: continue with the data on disk)
         if args.no_fetch:
             plog("refresh: fetch skipped (--no-fetch)")
         else:
             t = timed("fetch")
-            before = _uuids(data, user, tc)
-            ok, msg = fetch_games(user, data, quiet)
-            new_games = len(_uuids(data, user, tc) - before)
+            before = _uuids(data, user, tc, site)
+            ok, msg = fetch_games(user, data, quiet, site=site)
+            new_games = len(_uuids(data, user, tc, site) - before)
             timings["fetch"] = time.perf_counter() - t
             if not ok:
                 status, detail = "fetch_failed", msg
@@ -318,14 +333,15 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
 
         # 2. review only games without a cache entry
         t = timed("review")
-        arch = data / user / "archives"
+        acct = account_for(data, user, site)  # this site's folder only: never another site's games
+        arch = acct.root / "archives"
         games = load_games(arch, user, tc) if arch.is_dir() else []
         # after `start --last N` only recent games are reviewed: do not reach further back than the oldest of them
         oldest = min((g.end_time for g in games if cache_path(work, g.uuid).exists()), default=None)
         if oldest is not None:
             games = [g for g in games if g.end_time >= oldest]
         if not games:
-            raise StepError(f"no {tc} games for {user} under {data}/{user}/archives"
+            raise StepError(f"no {tc} games for {user} on {SITE_NAMES[site]} under {arch}"
                             + ("; run without --no-fetch or check the network" if args.no_fetch else ""))
         engine = find_stockfish(args.engine)
         st = review_games(games, work, engine, Settings(depth=args.depth), workers, log=plog)
@@ -344,7 +360,7 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         from .cli import cmd_report
 
         queen = work / "queen_outputs.jsonl"
-        rargs = SimpleNamespace(user=user, data=str(data), work=str(work), out=str(out), time_class=tc, last=None,
+        rargs = SimpleNamespace(user=user, site=site, data=str(data), work=str(work), out=str(out), time_class=tc, last=None,
                                 since=None, max=200, study=12, queen=str(queen) if queen.exists() else None)
         with contextlib.redirect_stdout(io.StringIO() if quiet else sys.stdout):
             cmd_report(rargs)
@@ -352,7 +368,7 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
 
         # 5. publish
         t = timed("publish")
-        stats_path = data / user / "stats.json"
+        stats_path = acct.root / "stats.json"
         stats = json.loads(stats_path.read_text()) if stats_path.exists() else None
         insights = build_insights(pj, stats, tc, new_games, status, detail)
         written = publish(Path(args.publish), work, out, insights, log)

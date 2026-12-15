@@ -187,7 +187,7 @@ Both publish `report.html`, a phone-friendly `patterns.html`, `data/patterns.jso
 
 - The first Lichess fetch downloads your whole history at about 20 games per second, so an account with tens of thousands of games takes a while. Later fetches only ask for new games.
 - `start` reviews your 500 most recent games, and `refresh` never reaches further back than the oldest reviewed game. Run `review` without `--last` to analyze your whole history.
-- One player per clone: the commands look for the only player under `data/`. Pass `--user` if you keep several.
+- One player per clone: the commands look for the only player under `data/`. Pass `--user` if you keep several, and `--site` if one username has games from both sites. Each site's games are stored apart, in `data/chesscom/<user>/` and `data/lichess/<user>/`; a `data/<user>/` folder from an older version keeps working while it holds games from one site only.
 - `review` reuses cached games even when `--depth` or `--nodes` changes. Pass `--force` to re-analyze them.
 - `report` reads the existing `work/critical_positions.jsonl`. Re-run `extract` after changing filters.
 - `refresh` never runs `extract`, `hints` or `web build`, so the study app's position deck stays fixed.
