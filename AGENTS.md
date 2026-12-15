@@ -50,7 +50,7 @@ SKILL.md                     the skill people install into their agent
 
 ```bash
 STOCKFISH=$PWD/bin/stockfish uv run pytest -q
-node --test web/tests/
+node --test 'web/tests/*.test.mjs'
 ```
 
 Run both before you call a change done.

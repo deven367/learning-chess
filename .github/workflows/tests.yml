@@ -11,6 +11,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -38,9 +39,12 @@ jobs:
 
       - name: Check Stockfish on Linux
         if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           stockfish=$(command -v stockfish)
           echo "STOCKFISH=$stockfish" >> "$GITHUB_ENV"
+          bash scripts/get_stockfish.sh --print-asset
 
       - name: Install and check Stockfish on macOS
         if: runner.os == 'macOS'
@@ -55,4 +59,4 @@ jobs:
         run: uv run pytest -q
 
       - name: Web tests
-        run: node --test web/tests/
+        run: node --test 'web/tests/*.test.mjs'

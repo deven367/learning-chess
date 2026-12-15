@@ -185,7 +185,7 @@ Both publish `report.html`, a phone-friendly `patterns.html`, `data/patterns.jso
 
 ```bash
 STOCKFISH=$PWD/bin/stockfish uv run pytest -q
-node --test web/tests/
+node --test 'web/tests/*.test.mjs'
 ```
 
 The README screenshots are regenerated with `web/tests/readme_shots.mjs`; its header says how. Contributions are welcome. Keep game data out of commits, and read [AGENTS.md](AGENTS.md) for the rules a change is held to.

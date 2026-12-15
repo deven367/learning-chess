@@ -15,6 +15,8 @@ case "$#:${1:-}" in
   *) echo "usage: $0 [--print-asset]" >&2; exit 2 ;;
 esac
 
+# Prefer Stockfish 19+ universal builds (runtime CPU dispatch); for pinned older tags (sf_17.1/sf_18),
+# fall back to platform-specific AVX2/Apple-Silicon builds.
 os="${STOCKFISH_OS:-$(uname -s)}"
 arch="${STOCKFISH_ARCH:-$(uname -m)}"
 case "$os/$arch" in
@@ -44,15 +46,23 @@ if ! "$print_asset" && [[ -x "$BIN" && -z "${FORCE:-}" ]] && version >/dev/null 
   exit 0
 fi
 
-if [[ -n "${PYTHON:-}" ]] && python=$(command -v "$PYTHON") && [[ -f "$python" && -x "$python" ]]; then
-  :
-elif [[ -x "$repo/.venv/bin/python" ]]; then
-  python="$repo/.venv/bin/python"
-elif python3 -c 'import json' >/dev/null 2>&1; then
-  python=python3
-else
-  echo 'Python 3 is required to read the Stockfish release. Run `uv sync` or set PYTHON to a working Python 3 executable.' >&2
-  exit 1
+python=""
+if [[ -n "${PYTHON:-}" ]]; then
+  if candidate=$(command -v "$PYTHON" 2>/dev/null) && [[ -f "$candidate" && -x "$candidate" ]]; then
+    python="$candidate"
+  else
+    echo "warning: PYTHON='$PYTHON' is not executable; falling back" >&2
+  fi
+fi
+if [[ -z "$python" ]]; then
+  if [[ -x "$repo/.venv/bin/python" ]]; then
+    python="$repo/.venv/bin/python"
+  elif python3 -c 'import json' >/dev/null 2>&1; then
+    python=python3
+  else
+    echo 'Python 3 is required to read the Stockfish release. Run `uv sync` or set PYTHON to a working Python 3 executable.' >&2
+    exit 1
+  fi
 fi
 
 if [[ -n "${STOCKFISH_RELEASE_JSON:-}" ]]; then

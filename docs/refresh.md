@@ -65,7 +65,7 @@ If a later step fails, the previous `insights.json` is kept but its `last_refres
 
 ## systemd user units
 
-The units in `deploy/systemd/` run `refresh --quiet` from `~/projects/learning-chess/.venv` every Monday at 06:00 (`Persistent=true` catches up after downtime; up to 15 minutes of random delay), at `Nice=10` with idle I/O priority. The service has a 2 h timeout, because the first run over a few thousand new games is the worst case; a weekly delta takes a minute or two.
+The units in `deploy/systemd/` run `refresh --quiet` from `~/projects/learning-chess/.venv` every Monday at 06:00 (`Persistent=true` catches up after downtime; up to 15 minutes of random delay), at `Nice=10` with idle I/O priority. The service has a 2 h timeout, because the first run over a few thousand new games is the worst case; a weekly delta takes a minute or two. If `start` selected a time class other than `rapid`, add `--time-class <class>` to `ExecStart` in `deploy/systemd/learning-chess-refresh.service`.
 
 ```bash
 uv sync                                                   # creates .venv/bin/chess-learning
@@ -78,7 +78,7 @@ journalctl --user -u learning-chess-refresh.service -e    # last run's summary
 
 ## macOS launchd user agent
 
-The launchd agent runs `refresh --quiet` every Monday at 06:00. Install it from the repository root after setting up your player with `start`.
+The launchd agent runs `refresh --quiet` every Monday at 06:00. Install it from the repository root after setting up your player with `start`. Keep the clone outside `~/Documents`, `~/Desktop` and `~/Downloads`, because macOS privacy controls block launchd agents from reading those folders.
 
 ```bash
 uv sync
@@ -88,9 +88,12 @@ domain="gui/$(id -u)"
 job="$domain/io.stilltrying.learning-chess.refresh"
 repo=$(printf '%s\n' "$PWD" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/[\\&|]/\\&/g')
 sed "s|__REPO__|$repo|g" deploy/launchd/io.stilltrying.learning-chess.refresh.plist > "$agent"
+launchctl bootout "$job" 2>/dev/null || true
 launchctl bootstrap "$domain" "$agent"
 launchctl kickstart "$job"  # run it now
 tail -n 30 work/refresh.log  # check the log after it starts
 ```
+
+If `start` selected a time class other than `rapid` (for example `blitz`), add `<string>--time-class</string><string>blitz</string>` after `<string>--quiet</string>` in `$agent` before running `launchctl bootstrap`.
 
 To unload the agent and remove its scheduled job, run `launchctl bootout "$job"` and `rm "$agent"` in the same shell.
