@@ -189,7 +189,8 @@ Both publish `report.html`, a phone-friendly `patterns.html`, `data/patterns.jso
 - `start` reviews your 500 most recent games, and `refresh` never reaches further back than the oldest reviewed game. Run `review` without `--last` to analyze your whole history.
 - One player per clone: the commands look for the only player under `data/`. Pass `--user` if you keep several, and `--site` if one username has games from both sites. Each site's games are stored apart, in `data/chesscom/<user>/` and `data/lichess/<user>/`; a `data/<user>/` folder from an older version keeps working while it holds games from one site only.
 - `review` reuses cached games even when `--depth` or `--nodes` changes. Pass `--force` to re-analyze them.
-- `report` reads the existing `work/critical_positions.jsonl`. Re-run `extract` after changing filters.
+- `report` and `web build` read the existing `work/critical_positions.jsonl` and keep only the positions of the games they selected. A file extracted for another player or site is ignored and the positions are recomputed. Re-run `extract` after changing filters.
+- `report` shows `work/patterns.json` only when it was computed for the same player, site, time class and reviewed games; otherwise it skips the patterns section and says why. Re-run `patterns` with the same `--last`/`--since`.
 - `refresh` never runs `extract`, `hints` or `web build`, so the study app's position deck stays fixed.
 - About 56% of errors get no tactical label, because patterns are only recorded when the rule's follow-through is verified.
 - Chess.com removed several puzzle themes in September 2026 (Defense, Deflection and others), and the current names can't be confirmed from outside the app. Each pattern names a Chess.com theme only where one likely still exists, and always a free Lichess theme as a fallback.

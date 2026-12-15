@@ -48,7 +48,7 @@ import chess.svg
 
 from .analysis import GameAnalysis, analyze_game, fmt_eval
 from .engine import load_review
-from .extract import critical_positions, read_jsonl
+from .extract import read_jsonl, select_critical
 from . import asset_path, report
 from .games import GameRecord, opening_family
 from .report import (
@@ -408,7 +408,9 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
     _check_bundle_destination(out, data_dir)
     analyses = analyze_all(games, work, workers)
     log(f"web: analysed {len(analyses)}/{len(games)} games in {time.perf_counter() - t0:.1f}s")
-    crit = read_jsonl(work / "critical_positions.jsonl") or critical_positions(analyses)[:max_positions]
+    # only positions of the selected games, each checked against its game, so every one has a game file and ply
+    crit = select_critical(work, user, games, analyses, max_positions,
+                           warn=lambda msg: print(f"web: {msg}", file=sys.stderr))
     guided = {r["id"]: r for r in read_jsonl(guided_path) if "id" in r} if guided_path else {}
     unguided = {r["id"]: r for r in read_jsonl(unguided_path) if "id" in r} if unguided_path else {}
     hints = {r["id"]: r for r in read_jsonl(hints_path) if "id" in r} if hints_path else {}
@@ -422,6 +424,8 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
         by_game.setdefault(d["uuid"], {})[d["ply"]] = d
     ga_by = {ga.game.uuid: ga for ga in analyses}
     g_by = {g.uuid: g for g in games}
+    if set(by_game) - set(g_by):  # select_critical keeps only the selected games' positions
+        raise ValueError(f"positions without a selected game: {sorted(set(by_game) - set(g_by))[:3]}")
 
     out.parent.mkdir(parents=True, exist_ok=True)
     stage_parent = out if out.is_mount() else out.parent

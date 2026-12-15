@@ -3,6 +3,7 @@ scripts/fetch_lichess_games.py saved in the same shape."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -19,6 +20,11 @@ STANDARD_FEN = chess.STARTING_FEN
 # chess.com result codes for the side that did not win.
 DRAW_CODES = {"agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"}
 FAMILY_WORDS = {"Game", "Opening", "Defense", "Gambit", "Attack", "System"}
+
+
+def selection_fingerprint(uuids) -> str:
+    """A short, order-independent fingerprint of a set of game UUIDs: which reviewed games a saved artifact covers."""
+    return hashlib.sha256("\n".join(sorted(set(uuids))).encode()).hexdigest()[:16]
 
 
 def opening_from_url(url: str | None) -> str:

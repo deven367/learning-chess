@@ -12,8 +12,8 @@ from pathlib import Path
 
 from .analysis import analyze_game
 from .engine import ReviewError, Settings, find_stockfish, load_review, review_games
-from .extract import critical_positions, read_jsonl, write_jsonl, write_puzzles
-from .games import SITE_NAMES, SITES, account_for, find_account, load_games
+from .extract import critical_positions, read_jsonl, save_critical, select_critical, write_puzzles
+from .games import SITE_NAMES, SITES, account_for, find_account, load_games, selection_fingerprint
 from . import asset_path, report
 from .report import build_markdown, render_html
 
@@ -61,11 +61,12 @@ def cmd_review(args):
 
 
 def cmd_extract(args):
-    _, games = _games(args)
+    acct = _account(args)
+    user, games = _games(args, acct)
     work = Path(args.work)
     analyses = _analyses(games, work)
     crit = critical_positions(analyses)[: args.max]
-    write_jsonl(crit, work / "critical_positions.jsonl")
+    save_critical(crit, work, user, acct.site, args.time_class, analyses)
     out = Path(args.out)
     write_puzzles(crit, out / "puzzles.pgn", out / "puzzles.csv")
     if not crit:
@@ -119,15 +120,26 @@ def cmd_patterns(args):
     print(f"patterns: {args.work}/patterns.json, {args.work}/pattern_occurrences.jsonl, {args.out}/patterns.md")
 
 
-def _load_patterns(args) -> dict | None:
+def _load_patterns(args, acct, analyses) -> dict | None:
+    """work/patterns.json if it was computed for this player, site, time class and these reviewed games."""
     path = Path(args.work) / "patterns.json"
     if not path.exists():
         return None
     pj = json.loads(path.read_text())
-    if pj.get("time_class") != args.time_class:
-        print(f"report: {path} is for {pj.get('time_class')} games; skipping the patterns section", file=sys.stderr)
-        return None
-    return pj
+    sel = pj.get("selection") or {}
+    if str(pj.get("user", "")).lower() != acct.user.lower() or pj.get("site", "chesscom") != acct.site:
+        why = f"is for {pj.get('user')} on {SITE_NAMES.get(pj.get('site', 'chesscom'), pj.get('site'))}"
+    elif pj.get("time_class") != args.time_class:
+        why = f"is for {pj.get('time_class')} games"
+    elif "fingerprint" in sel and sel["fingerprint"] != selection_fingerprint(ga.game.uuid for ga in analyses):
+        why = f"covers a different set of reviewed games ({sel.get('games')} there, {len(analyses)} here)"
+    elif (pj.get("totals") or {}).get("games") != len(analyses):
+        why = f"covers {(pj.get('totals') or {}).get('games')} reviewed games, this report {len(analyses)}"
+    else:
+        return pj
+    print(f"report: {path} {why}; skipping the patterns section (run `unblunder patterns` with the same "
+          "--user/--site/--time-class/--since/--last to include it)", file=sys.stderr)
+    return None
 
 
 def cmd_report(args):
@@ -135,12 +147,13 @@ def cmd_report(args):
     user, games = _games(args, acct)
     all_games = load_games(acct.root / "archives", user, args.time_class, args.since)
     analyses = _analyses(games, Path(args.work))
-    crit_path = Path(args.work) / "critical_positions.jsonl"
-    crit = read_jsonl(crit_path) or critical_positions(analyses)[: args.max]
+    crit = select_critical(Path(args.work), user, games, analyses, args.max,
+                           warn=lambda msg: print(f"report: {msg}", file=sys.stderr))
     queen = {r["id"]: r for r in read_jsonl(Path(args.queen))} if args.queen else {}
     if args.queen and not queen:
         print(f"report: {args.queen} missing or empty; continuing without model explanations", file=sys.stderr)
-    md, series = build_markdown(user, args.time_class, all_games, analyses, crit, queen, args.study, _load_patterns(args))
+    md, series = build_markdown(user, args.time_class, all_games, analyses, crit, queen, args.study,
+                                 _load_patterns(args, acct, analyses))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(md)
@@ -349,7 +362,8 @@ def main(argv=None):
                             help="LLM explanations of Stockfish's move (preferred when present)")
     web_common.add_argument("--hints", default="work/hints.jsonl", help="progressive hints (unblunder hints); optional")
     web_common.add_argument("--queen", default="work/queen_outputs.jsonl", help="unguided LLM output (fallback)")
-    web_common.add_argument("--max", type=int, default=300, help="positions when critical_positions.jsonl is missing")
+    web_common.add_argument("--max", type=int, default=300,
+                            help="positions when critical_positions.jsonl is missing or is for another player or site")
     web_common.add_argument("--workers", type=int, help="analysis processes (default: all CPUs)")
     wp = sub.add_parser("web", help=cmd_web.__doc__)
     wsub = wp.add_subparsers(dest="action", required=True)
