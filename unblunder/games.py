@@ -217,7 +217,7 @@ def find_accounts(data: Path) -> list[Account]:
     scoped = {(a.site, a.user) for a in out}
     scoped_users = {a.user for a in out}
     for p in sorted(data.iterdir()):
-        if not (p / "archives").is_dir():
+        if p.name in SITES or not (p / "archives").is_dir():
             continue
         user, site = p.name.lower(), dir_site(p)
         if (site, user) in scoped or (site is None and user in scoped_users):

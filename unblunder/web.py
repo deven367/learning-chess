@@ -322,6 +322,8 @@ def _archive_dirs(data: Path):
 
 
 def _check_bundle_destination(out: Path, data_dir: Path | None) -> None:
+    if out.exists() and not out.is_dir():
+        raise BundleDestinationError(f"{out} is not a directory; choose a different --out")
     data = out / "data"
     archive = next(_archive_dirs(data), None)
     if archive is not None:
