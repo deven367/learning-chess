@@ -238,6 +238,8 @@ def find_account(data: Path, user: str | None = None, site: str | None = None) -
     accs = [a for a in find_accounts(data) if user is None or a.user == user]
     if site:
         accs = [a for a in accs if a.site == site] or [a for a in accs if a.site in (None, MIXED)]
+    resolved_users = {a.user for a in accs if a.site != MIXED}
+    accs = [a for a in accs if a.site != MIXED or a.user not in resolved_users]
     if len(accs) == 1 and accs[0].site != MIXED:
         a = accs[0]
         return a if a.site else Account(site or "chesscom", a.user, a.root, a.legacy)  # unknown: the old default

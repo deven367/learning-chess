@@ -346,6 +346,12 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         engine = find_stockfish(args.engine)
         st = review_games(games, work, engine, Settings(depth=args.depth), workers, log=plog)
         reviewed = st["reviewed"]
+        if st.get("failed"):
+            fail_note = f"{st['failed']} game{'s' if st['failed'] != 1 else ''} failed review"
+            if status == "ok":
+                status, detail = "review_partial", fail_note
+            else:
+                detail = f"{detail}; {fail_note}" if detail else fail_note
         timings["review"] = time.perf_counter() - t
 
         # 3. recurring patterns (reads the cached reviews; cheap and incremental)
@@ -381,8 +387,9 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         return 1
 
     total = time.perf_counter() - t_all
+    failed_part = f", {st['failed']} failed" if st.get("failed") else ""
     log(f"refresh: {user} {tc}: {new_games} new games fetched, {reviewed} reviewed this run "
-        f"({st['cached']} already cached), {pj['totals']['games']} games in the patterns, status {status}")
+        f"({st['cached']} already cached{failed_part}), {pj['totals']['games']} games in the patterns, status {status}")
     log("refresh: seconds " + ", ".join(f"{k} {v:.1f}" for k, v in timings.items()) + f", total {total:.1f}")
     log("refresh: top patterns")
     for line in _top_text(pj):

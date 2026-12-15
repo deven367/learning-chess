@@ -298,3 +298,71 @@ def test_insights_top_has_a_ready_to_display_practice_string():
     assert top[0]["practice"] == "lichess.org/training/defensiveMove (chess.com removed its Defense theme)"
     assert top[1]["themes"] == ["Fork"] and top[1]["practice"] == "chess.com Puzzles → Custom → Fork"
     assert top[1]["practice_url"] == "https://www.chess.com/puzzles/learning"
+
+
+def test_refresh_marks_partial_review_failure_in_insights(first_run, tmp_path, monkeypatch, capsys):
+    src, args = first_run
+    args = [str(tmp_path / Path(a).name) if a in {str(src / d) for d in ("work", "out", "dist")} else a for a in args]
+    args[args.index("--workers") + 1] = "1"
+    for directory in ("work", "out", "dist"):
+        shutil.copytree(src / directory, tmp_path / directory)
+    work, dist = tmp_path / "work", tmp_path / "dist"
+    good, bad = load_games(src / "data/martin9987/archives", "martin9987")[-2:]
+    for g in (good, bad):
+        eng.cache_path(work, g.uuid).unlink()
+    real_analyse = eng.analyse_game
+
+    def fail_one(engine, game, settings):
+        if game.uuid == bad.uuid:
+            raise ValueError("corrupt pgn")
+        return real_analyse(engine, game, settings)
+
+    monkeypatch.setattr(eng, "analyse_game", fail_one)
+    capsys.readouterr()
+    main(["refresh", *args, "--quiet"])
+    ins = json.loads((dist / "data/insights.json").read_text())
+    assert ins["last_refresh_status"] == "review_partial"
+    assert "1 game failed review" in (ins["status_detail"] or "")
+    assert bad.uuid in capsys.readouterr().err
+
+
+def test_review_stops_promptly_on_keyboard_interrupt(first_run, tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import Future
+
+    src, _ = first_run
+    games = load_games(src / "data/martin9987/archives", "martin9987")[:4]
+    entered = threading.Event()
+    calls = 0
+
+    class DummyEngine:
+        def configure(self, _opts):
+            pass
+
+        def close(self):
+            pass
+
+    def slow_analyse(engine, game, settings):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        stop = getattr(eng._WORKER_STATE, "stop", None)
+        if stop is not None:
+            stop.wait(5)
+        return None
+
+    monkeypatch.setattr(eng.chess.engine.SimpleEngine, "popen_uci", lambda _p: DummyEngine())
+    monkeypatch.setattr(eng, "analyse_game", slow_analyse)
+    orig_result = Future.result
+
+    def interrupt_once(self, timeout=None):
+        entered.wait(2)
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(Future, "result", interrupt_once)
+    t0 = eng.time.perf_counter()
+    with pytest.raises(KeyboardInterrupt):
+        eng.review_games(games, tmp_path, "/bin/true", eng.Settings(depth=1), workers=1)
+    assert eng.time.perf_counter() - t0 < 2.0
+    assert calls <= 1
+    monkeypatch.setattr(Future, "result", orig_result)

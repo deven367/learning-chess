@@ -43,11 +43,12 @@ async function copyStudyPgn(button, position) {
     field.hidden = false;
     field.focus();
     field.select();
+    field.setSelectionRange(0, field.value.length);
     try { copied = document.execCommand("copy"); } catch { /* leave the selected PGN available for manual copying */ }
   }
   if (copied) {
-    if (document.activeElement === field) button.focus();
     field.hidden = true;
+    if (document.activeElement === field || document.activeElement === button) document.activeElement.blur();
     if (button.textContent === "Copied!") return;
     button.textContent = "Copied!";
     setTimeout(() => { button.textContent = COPY_PGN; }, 1400);
@@ -1139,7 +1140,7 @@ async function viewGame(root, uuid, q, t) {
       <p class="small">You played <b style="color:var(--blunder)">${esc(d.played_san)}</b> (${esc(d.eval_before)} → ${esc(d.eval_after)}); Stockfish: <b>${esc(d.best_san)}</b>${d.pv_san?.length ? ` — ${esc(d.pv_san.join(" "))}` : ""}</p>
       <div class="small">${d.tags.filter((t) => t !== d.phase).map((t) => `<span class="chip">${esc(tagLabel(t))}</span>`).join("")}</div>
       <details ${q.get("explain") === "1" ? "open" : ""}><summary>LLM explanation</summary>${explainHtml(d)}</details></div>`;
-    $(".handoff", root).innerHTML = analysisHandoff(fen, sideToMove(fen));
+    $(".handoff", root).innerHTML = analysisHandoff(fen, g.color);
     $(".here", root).innerHTML = here;
     q.set("ply", String(cur));
     history.replaceState(null, "", `${gameHash(uuid)}?${q}`);
@@ -1171,7 +1172,7 @@ async function viewGame(root, uuid, q, t) {
     "copy-pgn": (button) => {
       const d = g.positions?.[String(cur)];
       copyStudyPgn(button, {
-        fen: g.fens[cur], hints: d?.hints, pv_san: d?.pv_san?.length ? d.pv_san : g.pv?.[cur],
+        fen: g.fens[cur], color: d?.color ?? g.color, hints: d?.hints, pv_san: d?.pv_san?.length ? d.pv_san : g.pv?.[cur],
         best_san: d?.best_san ?? g.best_san?.[cur], played_san: d?.played_san ?? g.san[cur],
         eval_before: d?.eval_before ?? g.ev?.[cur], win_prob_loss: d?.win_prob_loss ?? g.drop?.[cur],
         classification: d?.classification ?? g.cls?.[cur],

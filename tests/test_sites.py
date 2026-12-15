@@ -326,3 +326,19 @@ def test_refresh_on_a_mixed_legacy_folder_fails_clearly(tmp_path, monkeypatch, c
     fetched, reviewed, code = _refresh(monkeypatch, tmp_path, "--no-fetch")
     assert code == 1 and reviewed == [] and "holds both chess.com and lichess games" in capsys.readouterr().err
     assert snapshot(legacy) == before
+
+
+def test_mixed_legacy_folder_no_longer_blocks_once_refetched_with_site(tmp_path, monkeypatch, offline):
+    legacy = legacy_chesscom(tmp_path)
+    (legacy / "archives" / "2026-12.json").write_text(json.dumps({"games": [li.convert(RAW[0])]}))
+    before = snapshot(legacy)
+    li.main(["thibault", "--out", str(tmp_path)])
+    assert snapshot(legacy) == before
+    # Refetching into data/lichess/thibault unblocks lookup, player_site, and refresh without --site
+    assert find_account(tmp_path).site == "lichess"
+    assert find_account(tmp_path, "thibault").site == "lichess"
+    assert rf.player_site(tmp_path, "thibault") == "lichess"
+    with pytest.raises(SystemExit, match="holds both"):
+        find_account(tmp_path, "thibault", "chesscom")
+    fetched, reviewed, _ = _refresh(monkeypatch, tmp_path, "--user", "thibault")
+    assert fetched == [("thibault", "lichess")] and len(reviewed) == 3 and {g.site for g in reviewed} == {"lichess"}

@@ -47,9 +47,11 @@ test("White study PGN includes a sanitized hint, engine mainline and annotated a
 });
 
 test("Black study PGN starts with an ellipsis and increments the number for White's reply", () => {
-  const pgn = buildStudyPgn({ fen: black, pv_san: ["h5", "e4"], played_san: "h6", eval_before: "-0.20" });
+  const pgn = buildStudyPgn({ fen: black, color: "black", pv_san: ["h5", "e4"], played_san: "h6", eval_before: "-0.20" });
   assert.ok(pgn.includes(`[FEN "${black}"]`));
-  assert.equal(movetext(pgn), "{Stockfish evaluation: -0.20} 18... h5 (18... h6 {played in game}) 19. e4 *\n");
+  assert.equal(movetext(pgn), "{Stockfish evaluation for Black: -0.20} 18... h5 (18... h6 {played in game}) 19. e4 *\n");
+  assert.equal(movetext(buildStudyPgn({ fen: white, color: "white", eval_before: "+1.10" })),
+    "{Stockfish evaluation for White: +1.10} *\n");
   assert.equal(movetext(buildStudyPgn({ fen: white, pv_san: ["e4", "h5"] })), "{Study this position.} 18. e4 h5 *\n");
 });
 

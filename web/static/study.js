@@ -40,13 +40,14 @@ export function fenMoveLabel(fen, san = "") {
 
 const pgnComment = (text) => `{${text.replaceAll("{", "(").replaceAll("}", ")").replace(/\s+/g, " ").trim()}}`;
 
-export function buildStudyPgn({ fen, pv_san, best_san, played_san, hints, eval_before, win_prob_loss, classification }) {
+export function buildStudyPgn({ fen, color, pv_san, best_san, played_san, hints, eval_before, win_prob_loss, classification }) {
   const [, turn, , , , number] = fen.split(" ");
   const engineLine = pv_san?.length ? pv_san : best_san ? [best_san] : [];
   const line = engineLine.length ? engineLine : played_san ? [played_san] : [];
   const idea = hints?.answer?.idea?.trim();
+  const pov = color === "black" ? " for Black" : color === "white" ? " for White" : "";
   const note = idea ? `Study this line: ${idea}`
-    : eval_before != null ? `Stockfish evaluation: ${eval_before}` : "Study this position.";
+    : eval_before != null ? `Stockfish evaluation${pov}: ${eval_before}` : "Study this position.";
   const moves = [pgnComment(note)];
   const loss = Number.isFinite(win_prob_loss) ? Math.round(win_prob_loss) : 0;
   const playedNote = pgnComment(loss > 0 ? `played in game, -${loss} points of win chance` : "played in game");

@@ -21,6 +21,7 @@ from .games import GameRecord
 
 MATE = 100_000  # mate scores are stored as +-(MATE - moves_to_mate), white point of view
 PV_PLIES = 10
+_WORKER_STATE = threading.local()
 
 
 class ReviewError(RuntimeError):
@@ -63,13 +64,16 @@ def load_review(work: Path, uuid: str) -> dict | None:
     return json.loads(p.read_text()) if p.exists() else None
 
 
-def analyse_game(engine: chess.engine.SimpleEngine, game: GameRecord, settings: Settings) -> dict:
+def analyse_game(engine: chess.engine.SimpleEngine, game: GameRecord, settings: Settings) -> dict | None:
     """Evaluate the position before every move and the final position."""
     board = chess.Board(game.initial_fen)
     moves, _ = game.moves_and_clocks
     evals, pvs = [], []
     limit = settings.limit()
+    stop = getattr(_WORKER_STATE, "stop", None)
     for i in range(len(moves) + 1):
+        if stop is not None and stop.is_set():
+            return None
         if board.is_checkmate():
             cp, pv = (-MATE if board.turn == chess.WHITE else MATE), []
         elif board.is_game_over():
@@ -143,6 +147,7 @@ def review_games(
             with lock:
                 startup_errors.append(e)
             return
+        _WORKER_STATE.stop = stop
         try:
             while not stop.is_set():
                 try:
@@ -158,6 +163,8 @@ def review_games(
                         stats["failed"] += 1
                         stats["errors"].append(f"{g.url} ({g.uuid}): {e!r}")
                     continue
+                if res is None or stop.is_set():
+                    break
                 _write_review(cache_path(work, g.uuid), g, res)
                 with lock:
                     stats["reviewed"] += 1
@@ -170,13 +177,25 @@ def review_games(
             stop.set()
             raise
         finally:
+            _WORKER_STATE.stop = None
             engine.close()
 
     worker_count = max(1, min(workers, len(todo)))
-    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+    pool = ThreadPoolExecutor(max_workers=worker_count)
+    try:
         tasks = [pool.submit(worker) for _ in range(worker_count)]
         for task in tasks:
             task.result()
+    except KeyboardInterrupt:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    except BaseException:
+        stop.set()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
     stats["seconds"] = time.perf_counter() - t0
     if len(startup_errors) == worker_count:
         raise ReviewError(f"engine start failed for all {worker_count} review workers: {startup_errors[0]}") from startup_errors[0]
