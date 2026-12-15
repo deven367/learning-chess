@@ -114,7 +114,7 @@ import chess.engine
 from . import hints as H
 from .analysis import MATE_LIKE, analyze_game
 from .engine import MATE, load_review
-from .games import GameRecord
+from .games import GameRecord, selection_fingerprint
 
 SCHEMA_VERSION = 1
 CLASSES = ("inaccuracy", "mistake", "blunder")
@@ -1154,6 +1154,8 @@ def run_patterns(user: str, games: list[GameRecord], work: Path, out: Path | Non
                     min_occ=min_occ, min_games=min_games, window_days=window_days, site=site)
     pj = {"schema_version": SCHEMA_VERSION, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
           "user": user, "site": site, "time_class": time_class,
+          # which reviewed games produced it: `report` skips the patterns when its own selection differs
+          "selection": {"games": len(per_game), "fingerprint": selection_fingerprint(g["uuid"] for g in per_game)},
           "params": {"min_class": min_class, "min_occ": min_occ, "min_games": min_games, "window_days": window_days,
                      "since": since, "threat_depth": threat_depth, "engine": engine_path is not None, "max_engine": max_engine},
           "engine": {"threat_candidates": len(candidates), **{k: round(v, 1) if isinstance(v, float) else v for k, v in est.items()}},

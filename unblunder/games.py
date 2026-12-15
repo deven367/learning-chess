@@ -3,6 +3,7 @@ scripts/fetch_lichess_games.py saved in the same shape."""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -19,6 +20,11 @@ STANDARD_FEN = chess.STARTING_FEN
 # chess.com result codes for the side that did not win.
 DRAW_CODES = {"agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"}
 FAMILY_WORDS = {"Game", "Opening", "Defense", "Gambit", "Attack", "System"}
+
+
+def selection_fingerprint(uuids) -> str:
+    """A short, order-independent fingerprint of a set of game UUIDs: which reviewed games a saved artifact covers."""
+    return hashlib.sha256("\n".join(sorted(set(uuids))).encode()).hexdigest()[:16]
 
 
 def opening_from_url(url: str | None) -> str:
@@ -149,11 +155,123 @@ class GameRecord:
         )
 
 
-def detect_user(data_dir: Path) -> str:
-    users = [p.name for p in data_dir.iterdir() if (p / "archives").is_dir()] if data_dir.is_dir() else []
-    if len(users) != 1:
-        raise SystemExit(f"pass --user (found {users or 'no'} players under {data_dir}/)")
-    return users[0]
+# --------------------------------------------------------------------------- where a player's games live
+#
+# A player is an account: (site, lowercase username). The fetchers write <data>/<site>/<user>/{archives/,
+# manifest.json, stats.json}, so the same username on chess.com and lichess never shares a folder.
+# Folders from before this layout, <data>/<user>/, stay usable: they are read (and the fetchers keep
+# updating them in place) while every game and the manifest in them belong to one site. A legacy folder
+# that holds both sites' games is never read or written; fetching again puts that site's games in
+# <data>/<site>/<user>/. scripts/fetch_*_games.py mirror `dir_site` and the legacy rule (they are stdlib-only
+# standalone scripts and cannot import this package).
+
+SITES = ("chesscom", "lichess")
+SITE_NAMES = {"chesscom": "chess.com", "lichess": "lichess"}
+MIXED = "mixed"
+
+
+@dataclass(frozen=True)
+class Account:
+    site: str | None  # 'chesscom' | 'lichess'; 'mixed' or None only for a legacy <data>/<user>/ folder
+    user: str  # lowercase
+    root: Path  # holds archives/, manifest.json, stats.json
+    legacy: bool = False
+
+
+def player_dir(data: Path, site: str, user: str) -> Path:
+    """Where the fetcher of `site` puts a new player: <data>/<site>/<user>."""
+    return Path(data) / site / user.lower()
+
+
+def dir_site(root: Path) -> str | None:
+    """The site of the games under root/archives (and of root/manifest.json): 'chesscom', 'lichess', 'mixed' when
+    they disagree, None when there is nothing to tell (no games and no manifest site)."""
+    found: set[str] = set()
+    try:
+        site = json.loads((Path(root) / "manifest.json").read_text(encoding="utf-8")).get("site")
+        if site in SITES:
+            found.add(site)
+    except (OSError, ValueError, AttributeError):
+        pass
+    for path in sorted((Path(root) / "archives").glob("*.json")):
+        try:
+            games = json.loads(path.read_text(encoding="utf-8")).get("games") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for g in games:
+            if isinstance(g, dict):
+                found.add("lichess" if "lichess.org" in str(g.get("url", "")) else "chesscom")
+        if len(found) > 1:
+            break
+    return MIXED if len(found) > 1 else next(iter(found), None)
+
+
+def find_accounts(data: Path) -> list[Account]:
+    """Every player under `data`: site folders first, then legacy <data>/<user>/ folders a site folder does not
+    already cover (a legacy folder of unknown site is dropped once the same username has a site folder)."""
+    data = Path(data)
+    if not data.is_dir():
+        return []
+    out = [Account(site, p.name.lower(), p) for site in SITES if (data / site).is_dir()
+           for p in sorted((data / site).iterdir()) if (p / "archives").is_dir()]
+    scoped = {(a.site, a.user) for a in out}
+    scoped_users = {a.user for a in out}
+    for p in sorted(data.iterdir()):
+        if p.name in SITES or not (p / "archives").is_dir():
+            continue
+        user, site = p.name.lower(), dir_site(p)
+        if (site, user) in scoped or (site is None and user in scoped_users):
+            continue
+        out.append(Account(site, user, p, legacy=True))
+    return out
+
+
+def _label(a: Account) -> str:
+    where = "chess.com and lichess games mixed" if a.site == MIXED else SITE_NAMES.get(a.site or "", "unknown site")
+    return f"{a.user} ({where})"
+
+
+def find_account(data: Path, user: str | None = None, site: str | None = None) -> Account | None:
+    """The one player under `data` matching `user` / `site` (either may be None), or None when nothing matches.
+    Raises SystemExit, saying what to pass, when several match or the only match mixes both sites' games."""
+    user = user.strip().lower() if user else None
+    accs = [a for a in find_accounts(data) if user is None or a.user == user]
+    if site:
+        accs = [a for a in accs if a.site == site] or [a for a in accs if a.site in (None, MIXED)]
+    resolved_users = {a.user for a in accs if a.site != MIXED}
+    accs = [a for a in accs if a.site != MIXED or a.user not in resolved_users]
+    if len(accs) == 1 and accs[0].site != MIXED:
+        a = accs[0]
+        return a if a.site else Account(site or "chesscom", a.user, a.root, a.legacy)  # unknown: the old default
+    if not accs:
+        return None
+    mixed = [a for a in accs if a.site == MIXED]
+    if mixed:
+        a = mixed[0]
+        raise SystemExit(
+            f"{a.root}/archives holds both chess.com and lichess games, so unblunder will not guess which are "
+            f"{a.user}'s. Fetch again with --site chesscom or --site lichess (`unblunder start {a.user} --site ...`): "
+            f"each site's games then go to {Path(data)}/<site>/{a.user}/ and the old folder is left as it is.")
+    flags = "--site" if len({a.user for a in accs}) == 1 else "--user" + ("" if site else " (and --site)")
+    raise SystemExit(f"pass {flags} (found {', '.join(_label(a) for a in accs)} under {data}/)")
+
+
+def account_for(data: Path, user: str | None = None, site: str | None = None) -> Account:
+    """Like `find_account`, but never None: with `user` and `site` given and nothing on disk yet, the folder a fetch
+    would create; otherwise SystemExit."""
+    a = find_account(data, user, site)
+    if a:
+        return a
+    if user and site:
+        return Account(site, user.strip().lower(), player_dir(data, site, user.strip()))
+    if user:
+        raise SystemExit(f"no games for {user.strip().lower()} under {data}/ (pass --site, or fetch them first)")
+    raise SystemExit(f"pass --user (found no {SITE_NAMES[site] + ' ' if site else ''}players under {data}/)")
+
+
+def detect_user(data_dir: Path, site: str | None = None) -> str:
+    """The only player under `data_dir` (optionally only `site`'s); SystemExit when none or several."""
+    return account_for(Path(data_dir), None, site).user
 
 
 def load_games(

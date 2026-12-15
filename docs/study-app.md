@@ -54,6 +54,8 @@ A compact Hints strip reveals one level per press (<kbd>H</kbd> or the button): 
 
 Stockfish's move in large type, a one-line idea (≤12 words), the outcome ("wins a rook, +6.7"), and "Your move: Rd6? …Rxd6+! and +5.5 drops to -5.5" in red. Numbers on the card come from the depth-18 hint run and are labelled "Stockfish d18"; the position header and win-chance numbers come from the depth-13 review, so they can differ slightly. Below it: the Stockfish line stepper (green arrow = Stockfish, red = your game move) and the old long LLM explanation, now a collapsed "Full model analysis (long, may contain errors)" block. Whether it is open is remembered in localStorage (default closed; open when the bundle has no hints). The model's own evaluation stays greyed inside it.
 
+After the reveal, **Analyze on Lichess** and **Analyze on Chess.com** open the puzzle's starting position. In the game viewer they open the position at the selected move. **Copy PGN (with line)** includes the starting position, a study note, Stockfish's line when available, and the game move as a variation when it differs from that line.
+
 ### Grading
 
 The grading row says how many hints you used ("Solved with 2 hints") and highlights the suggested grade. A clean first-try solve suggests **Good**. Solving with hints or on the 2nd try suggests **Hard**. Revealing or missing suggests **Again**. **4 · Easy · learnt** is only ever your explicit choice. Intervals follow SM-2: Again is due in 10 minutes, and a new card is due in 1 day after Good or Hard, then 3 days, then interval × ease.

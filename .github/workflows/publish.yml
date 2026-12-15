@@ -27,7 +27,7 @@ jobs:
           uv venv /tmp/wheel-test --python 3.11
           uv pip install --python /tmp/wheel-test/bin/python dist/*.whl
           /tmp/wheel-test/bin/unblunder --help
-          /tmp/wheel-test/bin/python -c "from unblunder.cli import REPO_TEMPLATE; from unblunder.refresh import SCRIPTS; from unblunder.web import STATIC; assert REPO_TEMPLATE.is_file(), REPO_TEMPLATE; assert (SCRIPTS / 'get_stockfish.sh').is_file(), SCRIPTS; assert (STATIC / 'index.html').is_file(), STATIC"
+          /tmp/wheel-test/bin/python -c "from unblunder.cli import REPO_TEMPLATE; from unblunder.refresh import SCRIPTS; from unblunder.web import STATIC, STATIC_FILES; assert REPO_TEMPLATE.is_file(), REPO_TEMPLATE; assert (SCRIPTS / 'get_stockfish.sh').is_file(), SCRIPTS; assert all((STATIC / name).is_file() for name in STATIC_FILES), STATIC"
 
       - uses: actions/upload-artifact@v4
         with:

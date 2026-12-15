@@ -9,13 +9,13 @@ uv run unblunder refresh --no-fetch --workers 4 --publish /tmp/dist --quiet
 
 ## Options
 
-`--user` (default: the only player under `--data`), `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
+`--user` (default: the only player under `--data`), `--site` (chesscom or lichess; needed only when one username has games from both sites), `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
 
 ## Behaviour
 
-- **Steps, in order:** fetch (incremental; `scripts/fetch_lichess_games.py` when the player's `manifest.json` says `"site": "lichess"`, else `scripts/fetch_chesscom_games.py`) → `review` (new games only) → `patterns` → `report` (adds `--queen work/queen_outputs.jsonl` when that file exists) → publish.
+- **Steps, in order:** fetch (incremental; picks `scripts/fetch_lichess_games.py` or `scripts/fetch_chesscom_games.py` from `--site` or the player's folder under `data/<site>/<user>/`, falling back to a single-site legacy `data/<user>/`) → `review` (new games only) → `patterns` → `report` (adds `--queen work/queen_outputs.jsonl` when that file exists) → publish.
 - **Failures.** A failing step prints `refresh: FAILED at step '<name>'` and exits 1 without running later steps. A fetch network failure only warns: refresh continues with the games on disk and records `fetch_failed` in `insights.json`.
-- **It never runs `extract`, `hints` or `web build`.** The trainer's position deck is frozen, because rebuilding it would reshuffle the deck and orphan study progress. `report` keeps reading the existing `work/critical_positions.jsonl`.
+- **It never runs `extract`, `hints` or `web build`.** The trainer's position deck is frozen, because rebuilding it would reshuffle the deck and orphan study progress. `report` keeps reading the existing `work/critical_positions.jsonl`. The patterns it just computed cover the same reviewed games as the report, so the report always includes them.
 - **It stays inside the reviewed window.** Games older than the oldest game already reviewed are left alone, so a refresh after `start --last 500` does not grind through your whole history. Run `unblunder review` without `--last` to go further back.
 - **Idempotent and cheap.** With no new games nothing is re-reviewed. The patterns step reuses `work/patterns_cache/`, and the report step re-reads the cached reviews (about a minute on 2,455 games).
 - **No overlap.** `work/.refresh.lock` is held with `flock`; a second run prints `already running` and exits 0.

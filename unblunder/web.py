@@ -29,6 +29,7 @@ import re
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -47,7 +48,7 @@ import chess.svg
 
 from .analysis import GameAnalysis, analyze_game, fmt_eval
 from .engine import load_review
-from .extract import critical_positions, read_jsonl
+from .extract import read_jsonl, select_critical
 from . import asset_path, report
 from .games import GameRecord, opening_family
 from .report import (
@@ -62,6 +63,7 @@ from .report import (
 )
 
 STATIC = asset_path("web", "static")
+STATIC_FILES = ("index.html", "app.js", "app.css", "study.js", "progress.js")
 SECTION_RE = re.compile(r"^(ANALYSIS|BEST_MOVE|CRITICAL_LINE|PROMISING_MOVES|EVALUATION):[ \t]*", re.M)
 SECTIONS = ("analysis", "best_move", "critical_line", "promising_moves", "evaluation")
 
@@ -252,7 +254,11 @@ def _rating_series(games: list[GameRecord]) -> list[list]:
 
 
 def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis], positions: list[dict],
-                sources: dict) -> dict:
+                sources: dict, time_class: str | None = None) -> dict:
+    if time_class is None and games:
+        candidate = games[0].time_class
+        if candidate in {"rapid", "blitz", "bullet", "classical", "daily"} and all(g.time_class == candidate for g in games):
+            time_class = candidate
     by_uuid = {ga.game.uuid: ga for ga in analyses}
     openings = {c: opening_stats(games, by_uuid, c) for c in ("white", "black")}
     phases = [dict(zip(("phase", "moves", "inaccuracy", "mistake", "blunder", "avg_drop"), r)) for r in phase_stats(analyses)]
@@ -270,7 +276,7 @@ def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis]
     return {
         "meta": {
             "user": user, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "games": len(games), "reviewed": len(analyses), "positions": len(positions),
+            "games": len(games), "reviewed": len(analyses), "positions": len(positions), "time_class": time_class,
             "rating": last.rating if last else None, "rating_date": last.date if last else None,
             "peak": peak.rating if peak else None, "peak_date": peak.date if peak else None, "target": report.goal(last.rating if last else None),
             "player_moves": len(pm), "per100": {k: round(100 * cls[k] / len(pm), 2) if pm else 0
@@ -306,14 +312,107 @@ def _write(path: Path, obj) -> int:
     return len(data.encode())
 
 
+class BundleDestinationError(ValueError):
+    """The bundle cannot safely be published to this destination."""
+
+
+def _archive_dirs(data: Path):
+    for pattern in ("*/archives", "*/*/archives"):
+        yield from (path for path in data.glob(pattern) if path.is_dir())
+
+
+def _check_bundle_destination(out: Path, data_dir: Path | None) -> None:
+    if out.exists() and not out.is_dir():
+        raise BundleDestinationError(f"{out} is not a directory; choose a different --out")
+    data = out / "data"
+    archive = next(_archive_dirs(data), None)
+    if archive is not None:
+        raise BundleDestinationError(f"{out} contains game archives at {archive}; choose a different --out")
+    if data_dir is not None:
+        source = Path(data_dir).resolve()
+        resolved_data = data.resolve()
+        for path in (source, *(archive.resolve() for archive in _archive_dirs(source))):
+            if out.is_relative_to(path) or resolved_data.is_relative_to(path) or path.is_relative_to(resolved_data):
+                raise BundleDestinationError(f"{out} overlaps the game archives at {path}; choose a different --out")
+    for directory in (data, data / "games"):
+        if directory.is_symlink():
+            raise BundleDestinationError(f"{directory} is a symlink; choose a different --out")
+
+
+_BUNDLE_PUBLISH_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _bundle_publish_lock(parent: Path):
+    if fcntl is None:
+        with _BUNDLE_PUBLISH_LOCK:
+            yield
+        return
+    # Lock the parent so first-time builds also serialize, without adding a file to the bundle.
+    fd = os.open(parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _publish_bundle(stage: Path, out: Path, data_dir: Path | None) -> None:
+    with _bundle_publish_lock(out.parent):
+        _check_bundle_destination(out, data_dir)
+        if not out.exists():
+            stage.rename(out)
+            return
+
+        files = sorted(path.relative_to(stage) for path in stage.rglob("*") if path.is_file())
+        data = out / "data"
+        games = data / "games"
+        stale = sorted({path.relative_to(out) for path in games.glob("*.json")
+                        if path.is_file() or path.is_symlink()}.difference(files))
+
+        # Save only the files this build can change. Refresh can publish its own files independently.
+        backups = {}
+        for rel in files + stale:
+            destination = out / rel
+            if destination.is_symlink() or destination.is_file():
+                backup = stage.parent / "previous" / rel
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(destination, backup, follow_symlinks=False)
+                backups[rel] = backup
+            elif destination.exists():
+                raise BundleDestinationError(f"{destination} exists and is not a file; choose a different --out")
+
+        with contextlib.ExitStack() as rollback:
+            for directory in (data, games):
+                if not directory.is_dir():
+                    directory.mkdir()
+                    rollback.callback(directory.rmdir)
+            for rel in files:
+                destination = out / rel
+                (stage / rel).replace(destination)
+                if rel in backups:
+                    rollback.callback(backups[rel].replace, destination)
+                else:
+                    rollback.callback(destination.unlink)
+            for rel in stale:
+                destination = out / rel
+                destination.unlink()
+                rollback.callback(backups[rel].replace, destination)
+            rollback.pop_all()
+
+
 def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guided_path: Path | None = None,
                  unguided_path: Path | None = None, max_positions: int = 300, workers: int | None = None,
-                 log=print, hints_path: Path | None = None) -> dict:
+                 log=print, hints_path: Path | None = None, time_class: str | None = None,
+                 *, data_dir: Path | None = None) -> dict:
     t0 = time.perf_counter()
-    work, out = Path(work), Path(out)
+    work, out = Path(work), Path(out).resolve()
+    _check_bundle_destination(out, data_dir)
     analyses = analyze_all(games, work, workers)
     log(f"web: analysed {len(analyses)}/{len(games)} games in {time.perf_counter() - t0:.1f}s")
-    crit = read_jsonl(work / "critical_positions.jsonl") or critical_positions(analyses)[:max_positions]
+    # only positions of the selected games, each checked against its game, so every one has a game file and ply
+    crit = select_critical(work, user, games, analyses, max_positions,
+                           warn=lambda msg: print(f"web: {msg}", file=sys.stderr))
     guided = {r["id"]: r for r in read_jsonl(guided_path) if "id" in r} if guided_path else {}
     unguided = {r["id"]: r for r in read_jsonl(unguided_path) if "id" in r} if unguided_path else {}
     hints = {r["id"]: r for r in read_jsonl(hints_path) if "id" in r} if hints_path else {}
@@ -327,26 +426,35 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
         by_game.setdefault(d["uuid"], {})[d["ply"]] = d
     ga_by = {ga.game.uuid: ga for ga in analyses}
     g_by = {g.uuid: g for g in games}
+    if set(by_game) - set(g_by):  # select_critical keeps only the selected games' positions
+        raise ValueError(f"positions without a selected game: {sorted(set(by_game) - set(g_by))[:3]}")
 
-    data = out / "data"
-    if data.exists():
-        shutil.rmtree(data)
-    (data / "games").mkdir(parents=True)
-    if STATIC.is_dir():
-        shutil.copytree(STATIC, out, dirs_exist_ok=True)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stage_parent = out if out.is_mount() else out.parent
+    with tempfile.TemporaryDirectory(prefix=".unblunder-build-", dir=stage_parent) as temp:
+        stage = Path(temp) / "bundle"
+        data = stage / "data"
+        (data / "games").mkdir(parents=True)
+        if STATIC.is_dir():
+            for name in STATIC_FILES:
+                shutil.copy2(STATIC / name, stage / name)
 
-    sizes = {"index.json": _write(data / "index.json", build_index(user, games, analyses, details, sources)),
-             "pieces.json": _write(data / "pieces.json", pieces())}
-    listing, game_bytes = [], 0
-    for uuid in sorted(set(ga_by) | (set(by_game) & set(g_by)), key=lambda u: -g_by[u].end_time):
-        g, ga = g_by[uuid], ga_by.get(uuid)
-        game_bytes += _write(data / "games" / f"{uuid}.json", game_file(g, ga, by_game.get(uuid, {})))
-        pm = ga.player_moves if ga else []
-        listing.append({"uuid": uuid, "date": g.date, "color": g.color, "opp": g.opp_name, "opp_rating": g.opp_rating,
-                        "rating": g.rating, "result": g.outcome, "how": g.how, "opening": g.opening,
-                        "reviewed": ga is not None, "mistakes": sum(m.cls == "mistake" for m in pm),
-                        "blunders": sum(m.cls == "blunder" for m in pm), "positions": len(by_game.get(uuid, {}))})
-    sizes["games.json"] = _write(data / "games.json", listing)
+        sizes = {"index.json": _write(data / "index.json", build_index(user, games, analyses, details, sources, time_class)),
+                 "pieces.json": _write(data / "pieces.json", pieces())}
+        listing, game_bytes = [], 0
+        for uuid in sorted(set(ga_by) | (set(by_game) & set(g_by)), key=lambda u: -g_by[u].end_time):
+            g, ga = g_by[uuid], ga_by.get(uuid)
+            filename = f"{uuid}.json"
+            if Path(filename).name != filename:
+                raise ValueError(f"invalid game ID: {uuid!r}")
+            game_bytes += _write(data / "games" / filename, game_file(g, ga, by_game.get(uuid, {})))
+            pm = ga.player_moves if ga else []
+            listing.append({"uuid": uuid, "date": g.date, "color": g.color, "opp": g.opp_name, "opp_rating": g.opp_rating,
+                            "rating": g.rating, "result": g.outcome, "how": g.how, "opening": g.opening,
+                            "reviewed": ga is not None, "mistakes": sum(m.cls == "mistake" for m in pm),
+                            "blunders": sum(m.cls == "blunder" for m in pm), "positions": len(by_game.get(uuid, {}))})
+        sizes["games.json"] = _write(data / "games.json", listing)
+        _publish_bundle(stage, out, data_dir)
     sizes[f"games/*.json ({len(listing)} files)"] = game_bytes
     stats = {"games": len(games), "reviewed": len(analyses), "positions": len(details), "game_files": len(listing),
              "hints": sources["hints"],

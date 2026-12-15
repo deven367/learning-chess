@@ -10,7 +10,10 @@
 <link rel="stylesheet" href="app.css">
 <script>
   // apply the saved theme before first paint
-  (function () { var t = localStorage.getItem("cl.theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; })();
+  try {
+    const theme = localStorage.getItem("cl.theme");
+    if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+  } catch { /* use the system theme if storage is blocked */ }
 </script>
 </head>
 <body>

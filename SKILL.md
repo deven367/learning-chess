@@ -39,5 +39,5 @@ Use this skill when the user wants their own chess games analyzed. It fetches ev
 ## Rules
 
 - `data/`, `work/`, `reports/out/`, `web/dist/` and `bin/` hold the user's games, caches and binaries. Never commit or upload them.
-- One player per folder: the commands look for the only player under `data/`. For a second person use another folder (or pass `--user`).
+- One player per folder: the commands look for the only player under `data/`. For a second person use another folder (or pass `--user`). If the same username was fetched from both sites, pass `--site chesscom` or `--site lichess`.
 - Game data comes from the public chess.com and lichess APIs. No account, password or API key is needed; never ask for one.

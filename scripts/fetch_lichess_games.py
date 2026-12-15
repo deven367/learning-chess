@@ -5,7 +5,8 @@ Usage:
     python3 fetch_lichess_games.py <username> [--out data] [--force] [--max N]
 
 The games are converted to the layout the chess.com fetcher produces, so the rest of the
-pipeline reads both sites the same way. Output (under <out>/<username_lowercase>/):
+pipeline reads both sites the same way. Output (under <out>/lichess/<username_lowercase>/; an existing
+<out>/<username_lowercase>/ from older versions is updated in place while it holds only lichess games):
     archives/YYYY-MM.json   {"games": [...]} in chess.com's game shape, one file per start month
     stats.json              chess.com-shaped ratings: {"chess_rapid": {"last": {...}, "best": {...}}, ...}
     manifest.json           {username, site: "lichess", fetched_at, months, total_games, counts_by_time_class}
@@ -39,6 +40,7 @@ MAX_ATTEMPTS = 5
 RATE_LIMIT_WAIT = 60  # lichess: after a 429, wait a full minute
 OVERLAP_MS = 2 * 86400 * 1000
 USER_RE = re.compile(r"^[A-Za-z0-9_-]{2,30}$")
+SITE = "lichess"
 NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, OSError, http.client.HTTPException)
 
 # lichess speed -> the time_class names the pipeline uses (chess.com's, plus "classical")
@@ -102,6 +104,11 @@ def convert(g: dict) -> dict | None:
     }
 
 
+def started(game: dict) -> int:
+    """Start time in epoch seconds; records without one (a chess.com month file has only end_time) use end_time."""
+    return int(game.get("start_time") or game.get("end_time") or 0)
+
+
 def month_of(game: dict) -> str:
     return datetime.fromtimestamp(game["start_time"], timezone.utc).strftime("%Y-%m")
 
@@ -119,15 +126,48 @@ def atomic_write(path: Path, data: bytes) -> None:
 def merge_month(arch_dir: Path, ym: str, new: list[dict]) -> int:
     """Add `new` to archives/<ym>.json (replacing games with the same id). Returns the month's game count."""
     path = arch_dir / f"{ym}.json"
-    games = {g["uuid"]: g for g in json.loads(path.read_text(encoding="utf-8")).get("games", [])} if path.exists() else {}
+    old = json.loads(path.read_text(encoding="utf-8")).get("games", []) if path.exists() else []
+    games = {g.get("uuid") or g.get("url"): g for g in old}
     games.update((g["uuid"], g) for g in new)
-    ordered = sorted(games.values(), key=lambda g: g["start_time"])
+    ordered = sorted(games.values(), key=started)
     atomic_write(path, json.dumps({"games": ordered}, separators=(",", ":")).encode("utf-8"))
     return len(ordered)
 
 
 def load_all(arch_dir: Path) -> dict[str, list[dict]]:
     return {p.stem: json.loads(p.read_text(encoding="utf-8")).get("games", []) for p in sorted(arch_dir.glob("*.json"))}
+
+
+def dir_site(root: Path) -> str | None:
+    """Site of the games under root/archives and of root/manifest.json: 'chesscom', 'lichess', 'mixed' when they
+    disagree, None when there is nothing to tell. Mirrors unblunder/games.py:dir_site."""
+    found: set[str] = set()
+    try:
+        site = json.loads((root / "manifest.json").read_text(encoding="utf-8")).get("site")
+        if site in ("chesscom", "lichess"):
+            found.add(site)
+    except (OSError, ValueError, AttributeError):
+        pass
+    for path in sorted((root / "archives").glob("*.json")):
+        try:
+            games = json.loads(path.read_text(encoding="utf-8")).get("games") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        found.update("lichess" if "lichess.org" in str(g.get("url", "")) else "chesscom"
+                     for g in games if isinstance(g, dict))
+        if len(found) > 1:
+            break
+    return "mixed" if len(found) > 1 else next(iter(found), None)
+
+
+def player_root(out: Path, user: str) -> Path:
+    """<out>/<SITE>/<user>, so the same username on chess.com and lichess never shares a folder. A pre-existing
+    <out>/<user>/ (the layout before sites were kept apart) is updated in place only while everything in it is
+    this site's; a folder with the other site's games, or both, is never touched."""
+    scoped, legacy = out / SITE / user, out / user
+    if not (scoped / "archives").is_dir() and (legacy / "archives").is_dir() and dir_site(legacy) == SITE:
+        return legacy
+    return scoped
 
 
 def _open(url: str, accept: str):
@@ -218,9 +258,9 @@ def build_stats(profile: dict, user: str, months: dict[str, list[dict]]) -> dict
     best: dict[str, int] = {}
     for games in months.values():
         for g in games:
-            for side in (g["white"], g["black"]):
-                if side["username"].lower() == user and g.get("rated"):
-                    best[g["time_class"]] = max(best.get(g["time_class"], 0), side["rating"])
+            for side in (g.get("white") or {}, g.get("black") or {}):
+                if str(side.get("username", "")).lower() == user and g.get("rated") and g.get("time_class"):
+                    best[g["time_class"]] = max(best.get(g["time_class"], 0), int(side.get("rating") or 0))
     now = int(time.time())
     stats = {}
     for tclass, perf in PERF_OF_CLASS.items():
@@ -248,11 +288,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     user = profile.get("id") or args.username.strip().lower()
-    root = Path(args.out) / user
+    root = player_root(Path(args.out), user)
     arch_dir = root / "archives"
     arch_dir.mkdir(parents=True, exist_ok=True)
 
-    newest = max((g["start_time"] for games in load_all(arch_dir).values() for g in games), default=None)
+    newest = max((started(g) for games in load_all(arch_dir).values() for g in games
+                  if "lichess.org" in str(g.get("url", ""))), default=None)  # only lichess games set the resume point
     since_ms = None if args.force or newest is None else newest * 1000 - OVERLAP_MS
     print(f"{user}: downloading {'all games' if since_ms is None else 'games since ' + datetime.fromtimestamp(since_ms / 1000, timezone.utc).strftime('%Y-%m-%d')}"
           " from lichess (about 20 games per second)", flush=True)
@@ -265,11 +306,11 @@ def main(argv: list[str] | None = None) -> int:
 
     months = load_all(arch_dir)
     games = [g for gs in months.values() for g in gs]
-    by_class = Counter(g["time_class"] for g in games)
+    by_class = Counter(g.get("time_class", "unknown") for g in games)
     atomic_write(root / "stats.json", (json.dumps(build_stats(profile, user, months), indent=2) + "\n").encode("utf-8"))
     manifest = {
         "username": user,
-        "site": "lichess",
+        "site": SITE,
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "months": {ym: len(gs) for ym, gs in months.items()},
         "total_games": len(games),

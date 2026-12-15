@@ -4,11 +4,12 @@
 Usage:
     python3 fetch_chesscom_games.py <username> [--out data] [--force] [--since YYYY-MM]
 
-Output layout (under <out>/<username_lowercase>/):
+Output layout (under <out>/chesscom/<username_lowercase>/; an existing <out>/<username_lowercase>/ from
+older versions is updated in place while it holds only chess.com games):
     archives/YYYY-MM.json   month JSON exactly as returned by the API
     stats.json              /pub/player/{user}/stats response
     games.pgn               all games' `pgn` fields, chronological, blank-line separated
-    manifest.json           {username, fetched_at, months, total_games, counts_by_time_class}
+    manifest.json           {username, site: "chesscom", fetched_at, months, total_games, counts_by_time_class}
 
 Incremental: months already on disk are skipped, except the most recent archive
 month and the current UTC month, which are always re-fetched. --force refetches all.
@@ -42,6 +43,7 @@ BACKOFF_BASE = 2.0  # seconds; doubles each retry
 POLITE_DELAY = 0.25  # seconds between successful requests
 MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 USER_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+SITE = "chesscom"
 
 
 class FetchError(Exception):
@@ -105,6 +107,38 @@ def fetch_json(url: str) -> tuple[bytes, dict]:
         raise FetchError(f"invalid JSON from {url}: {e}") from e
 
 
+def dir_site(root: Path) -> str | None:
+    """Site of the games under root/archives and of root/manifest.json: 'chesscom', 'lichess', 'mixed' when they
+    disagree, None when there is nothing to tell. Mirrors unblunder/games.py:dir_site."""
+    found: set[str] = set()
+    try:
+        site = json.loads((root / "manifest.json").read_text(encoding="utf-8")).get("site")
+        if site in ("chesscom", "lichess"):
+            found.add(site)
+    except (OSError, ValueError, AttributeError):
+        pass
+    for path in sorted((root / "archives").glob("*.json")):
+        try:
+            games = json.loads(path.read_text(encoding="utf-8")).get("games") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        found.update("lichess" if "lichess.org" in str(g.get("url", "")) else "chesscom"
+                     for g in games if isinstance(g, dict))
+        if len(found) > 1:
+            break
+    return "mixed" if len(found) > 1 else next(iter(found), None)
+
+
+def player_root(out: Path, user: str) -> Path:
+    """<out>/<SITE>/<user>, so the same username on chess.com and lichess never shares a folder. A pre-existing
+    <out>/<user>/ (the layout before sites were kept apart) is updated in place only while everything in it is
+    this site's; a folder with the other site's games, or both, is never touched."""
+    scoped, legacy = out / SITE / user, out / user
+    if not (scoped / "archives").is_dir() and (legacy / "archives").is_dir() and dir_site(legacy) == SITE:
+        return legacy
+    return scoped
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("username")
@@ -123,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --since must be YYYY-MM", file=sys.stderr)
         return 2
 
-    root = Path(args.out) / user
+    root = player_root(Path(args.out), user)
     arch_dir = root / "archives"
     arch_dir.mkdir(parents=True, exist_ok=True)
     failures: list[str] = []
@@ -193,6 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     by_class = Counter(g.get("time_class", "unknown") for g in games)
     manifest = {
         "username": user,
+        "site": SITE,
         "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "months": month_counts,
         "total_games": len(games),

@@ -20,18 +20,19 @@ When someone asks you to set this up or to analyze their games, follow [SKILL.md
 - Stockfish is the ground truth for what counts as a mistake. LLM text (`queen/` output) only explains and can be wrong; never present it as fact.
 - `data/`, `work/`, `reports/out/`, `web/dist/` and `bin/` hold a person's games, caches and binaries. They are gitignored. Never commit them.
 - chess.com removed several puzzle themes in September 2026. Do not invent theme names, and keep the lichess fallback for every pattern. See [docs/patterns.md](docs/patterns.md).
-- The study app in `web/static/` is frozen: bug fixes only.
+- The study app in `web/static/` is frozen: bug fixes and lightweight external-analysis handoff only.
 - The web server has no login. Bind it to loopback or a private network.
 - Both fetchers are stdlib-only and the package depends only on `chess`. Do not add runtime dependencies without a clear reason.
 - `queen/` is the author's cluster-specific setup. The main pipeline must keep working without it.
 - lichess games are stored in chess.com's game shape (`scripts/fetch_lichess_games.py:convert`), so nothing downstream branches on the site except the practice wording. Keep it that way.
+- An account is (site, lowercase username). Each site's games live in `data/<site>/<user>/`; never read or write another site's folder, and never write into a legacy `data/<user>/` that holds another site's games (`unblunder/games.py:find_account`, mirrored by `player_root` in both fetchers).
 - Keep the quick-start commands in `SKILL.md`, the README and the builder in `docs/index.html` in sync. `cli.py` detects the launch mode and prints follow-up commands with `uv run unblunder` for a clone, `uvx unblunder` for an ephemeral launch, or `unblunder` for a persistent install.
 
 ## Map
 
 ```text
 unblunder/cli.py        subcommands: start, review, extract, patterns, hints, report, all, refresh, web
-unblunder/games.py      loads data/<user>/archives/YYYY-MM.json into GameRecord
+unblunder/games.py      finds a player's folder, data/<site>/<user>/ (or a single-site legacy data/<user>/), and loads archives/YYYY-MM.json into GameRecord
 unblunder/engine.py     Stockfish review and its cache (work/review/)
 unblunder/analysis.py   per-move classification from the review
 unblunder/patterns.py   recurring tactical patterns and the practice mapping

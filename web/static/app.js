@@ -14,6 +14,46 @@ const pct = (x) => (x == null ? "–" : `${Math.round(x)}%`);
 const ratio = (a, b) => (b ? `${Math.round((100 * a) / b)}%` : "–");
 const clock = (s) => (s == null ? "–" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "");
+const gameHash = (uuid) => `#/game/${encodeURIComponent(uuid)}`;
+function originalGameLink(url) {
+  if (!S.parseGameUrl(url)) return "";
+  return `<a href="${esc(url)}" target="_blank" rel="noopener">${S.siteLabel(url)} ↗</a>`;
+}
+const COPY_PGN = "Copy PGN (with line)";
+function analysisHandoff(fen, color) {
+  return `<div class="boardbar small">
+    <a href="${esc(S.lichessAnalysisUrl(fen, color))}" target="_blank" rel="noopener">Analyze on Lichess ↗</a>
+    <a href="${esc(S.chesscomAnalysisUrl(fen))}" target="_blank" rel="noopener">Analyze on Chess.com ↗</a>
+    <button class="mini" data-a="copy-pgn">${COPY_PGN}</button>
+  </div><textarea class="pgn-copy" aria-label="Study PGN" rows="4" readonly hidden></textarea>`;
+}
+async function copyStudyPgn(button, position) {
+  const pgn = S.buildStudyPgn(position);
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(pgn);
+      copied = true;
+    }
+  } catch { /* try copying the selected text below */ }
+  if (!button.isConnected) return;
+  const field = button.parentElement.nextElementSibling;
+  if (!copied) {
+    field.value = pgn;
+    field.hidden = false;
+    field.focus();
+    field.select();
+    field.setSelectionRange(0, field.value.length);
+    try { copied = document.execCommand("copy"); } catch { /* leave the selected PGN available for manual copying */ }
+  }
+  if (copied) {
+    field.hidden = true;
+    if (document.activeElement === field || document.activeElement === button) document.activeElement.blur();
+    if (button.textContent === "Copied!") return;
+    button.textContent = "Copied!";
+    setTimeout(() => { button.textContent = COPY_PGN; }, 1400);
+  }
+}
 const TAG_LABEL = {
   hung_piece: "hung piece", allowed_tactic: "allowed tactic", missed_tactic: "missed tactic", missed_mate: "missed mate",
   allowed_mate: "allowed mate", time_trouble: "time trouble", hasty: "hasty",
@@ -47,7 +87,12 @@ const store = {
 // ------------------------------------------------------------------ study progress (event log, synced via the server)
 
 const PROG = new Progress({
-  storage: localStorage, fetch: (...a) => fetch(...a),
+  storage: {
+    getItem: (key) => localStorage.getItem(key),
+    setItem: (key, value) => localStorage.setItem(key, value),
+    removeItem: (key) => localStorage.removeItem(key),
+  },
+  fetch: (...a) => fetch(...a),
   canon: (id) => DATA.canon.get(id) ?? id, known: (id) => DATA.canon.has(id),
 });
 const canon = (id) => DATA.canon.get(id) ?? id;
@@ -276,7 +321,7 @@ function bindRatingHover(svg, series) {
     const px = L + ((best[0] - x0) / (x1 - x0 || 1)) * (W - L - R);
     line.setAttribute("x1", px); line.setAttribute("x2", px); line.setAttribute("visibility", "visible");
     dot.setAttribute("cx", px); dot.setAttribute("cy", Y(best[1])); dot.setAttribute("visibility", "visible");
-    tip.show(e, `<b>${best[1]}</b> · ${best[2]}`);
+    tip.show(e, `<b>${esc(best[1])}</b> · ${esc(best[2])}`);
   }, () => { tip.hide(); line.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); });
 }
 
@@ -287,14 +332,17 @@ function evalChart(g, cursor) {
   const area = `${line}L${X(n)},${Y(50)}L${X(0)},${Y(50)}Z`;
   let marks = "";
   g.cls.forEach((c, i) => {
-    const mine = (i % 2 === 0) === (g.color === "white");
+    const mine = sideToMove(g.fens[i]) === g.color;
     if (!mine || (c !== "mistake" && c !== "blunder")) return;
-    const crit = g.positions[String(i)] ? " crit" : "";
-    marks += `<circle class="mk ${c}${crit}" data-ply="${i}" cx="${X(i + 1)}" cy="${Y(g.wp[i + 1])}" r="${c === "blunder" ? 6.5 : 5}"><title>${moveLabel(i, g.san[i])} ${c}</title></circle>`;
+    const crit = g.positions?.[String(i)] ? " crit" : "";
+    marks += `<circle class="mk ${c}${crit}" data-ply="${i}" cx="${X(i + 1)}" cy="${Y(g.wp[i + 1])}" r="${c === "blunder" ? 6.5 : 5}"><title>${esc(S.fenMoveLabel(g.fens[i], g.san[i]))} ${c}</title></circle>`;
   });
   let grid = `<g class="grid">`;
   for (const v of [0, 25, 50, 75, 100]) grid += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${L - 5}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
-  for (let m = 10; m * 2 <= n; m += 10) grid += `<text x="${X(m * 2)}" y="${H - 4}" text-anchor="middle">${m}</text>`;
+  for (let i = 0; i < n; i++) {
+    const [, turn, , , , number] = g.fens[i].split(" ");
+    if (turn === "b" && Number(number) % 10 === 0) grid += `<text x="${X(i + 1)}" y="${H - 4}" text-anchor="middle">${esc(number)}</text>`;
+  }
   grid += `</g>`;
   return `<svg class="chart" id="eval-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Your win chance through the game">
     <defs><clipPath id="up"><rect x="0" y="0" width="${W}" height="${Y(50)}"/></clipPath>
@@ -305,7 +353,6 @@ function evalChart(g, cursor) {
     <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" data-hover="1"/>
     ${marks}</svg>`;
 }
-const moveLabel = (i, san) => `${Math.floor(i / 2) + 1}${i % 2 ? "…" : "."}${san}`;
 
 // ------------------------------------------------------------------ explanation panel (shared by trainer and game viewer)
 
@@ -329,7 +376,7 @@ function explainHtml(d) {
   const prom = ex.promising_moves ? `<p class="small"><span class="muted">Candidates it considered:</span> ${esc(ex.promising_moves)}</p>` : "";
   const evalNote = ex.evaluation ? `<div class="model-eval"><b>Model's evaluation — often wrong, trust Stockfish (${esc(d.eval_before)}):</b> ${esc(ex.evaluation)}</div>` : "";
   const note = ex.mentions_played ? "" : `<p class="muted small">The explanation does not discuss the move you played (${esc(d.played_san)}).</p>`;
-  return `<div class="explain ${ex.source}">${head}${paras}${note}${line}${prom}${evalNote}</div>`;
+  return `<div class="explain ${esc(ex.source)}">${head}${paras}${note}${line}${prom}${evalNote}</div>`;
 }
 
 // ------------------------------------------------------------------ progressive hints
@@ -366,7 +413,7 @@ async function mountStudy(slot, summary, opts = {}) {
   if (opts.live && !opts.live()) return null;
   const root = document.createElement("div"); // fresh element per mount so listeners never pile up
   slot.replaceChildren(root);
-  const d = g.positions[String(summary.ply)];
+  const d = g.positions?.[String(summary.ply)];
   if (!d) { root.innerHTML = `<p class="banner bad">Position ${esc(summary.id)} is missing from its game file — rebuild the bundle.</p>`; return null; }
   const train = opts.mode === "train";
   const retry = opts.retry || null; // this mount is an immediate retry of the same puzzle (Again was pressed)
@@ -474,7 +521,6 @@ async function mountStudy(slot, summary, opts = {}) {
     const P = $(".panel", root);
     const ctx = `<p class="muted small">${esc(d.opening)} · ${esc(d.date)} · you ${d.rating} vs ${d.opponent_rating} · move ${d.move_number} · ${esc(d.phase)} · clock ${clock(d.clock_seconds)}</p>`;
     const tags = d.tags.filter((t) => t !== d.phase).map((t) => `<span class="chip">${esc(tagLabel(t))}</span>`).join("");
-    const links = `<p class="small"><a href="#/game/${encodeURIComponent(d.uuid)}?ply=${d.ply}">Open in game viewer</a> · <a href="${esc(d.game_url)}" target="_blank" rel="noopener">${d.game_url.includes("lichess.org") ? "lichess" : "chess.com"} game ↗</a></p>`;
     if (!st.revealed) {
       // no eval / win chance / classification before the answer: they give it away
       const wrongNote = st.wrong ? `<div class="banner neutral">Not quite — try again.${st.wrong === d.played_uci ? ` ${esc(san(st.wrong))} is what you played in the game.` : ""} <span class="small">One more try, or show the answer.</span></div>` : "";
@@ -482,10 +528,18 @@ async function mountStudy(slot, summary, opts = {}) {
       P.innerHTML = `<div class="card"><p class="prompt">${side} to move — find the best move</p>${ctx}${masteredNote()}${again}${wrongNote}
         ${hintStrip()}</div>`;
     } else {
-      const pv = d.pv_san.map((s, i) => {
-        const ply = d.ply + i, num = ply % 2 === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}.</span>` : i === 0 ? `<span class="mn">${Math.floor(ply / 2) + 1}…</span>` : "";
+      const pv = (d.pv_san ?? []).slice(0, nLine).map((s, i) => {
+        const fen = i === 0 ? d.fen : d.pv_fens[i - 1];
+        const num = i === 0 || sideToMove(fen) === "white" ? `<span class="mn">${esc(S.fenMoveLabel(fen))}</span>` : "";
         return `${num}<button data-step="${i + 1}">${esc(s)}</button>`;
       }).join("");
+      const original = originalGameLink(d.game_url);
+      const links = `<p class="small"><a href="${gameHash(d.uuid)}?ply=${d.ply}">Open in game viewer</a>${original ? ` · ${original}` : ""}</p>`;
+      const idea = d.hints?.answer?.idea?.trim(), best = d.pv_san?.[0] || d.best_san;
+      const studyMove = (san) => `<b>${esc(S.fenMoveLabel(d.fen, san))}</b>`;
+      const prompt = best && d.played_san && best !== d.played_san
+        ? `Compare ${studyMove(best)} with your ${studyMove(d.played_san)}.`
+        : best ? `Explore the line after ${studyMove(best)}.` : "Explore the position and try your own line.";
       const mine = ownStep() ? `<button data-step="-1" title="The board after your move">yours: ${esc(san(st.you))}</button>` : "";
       const hasEx = d.explain && !(d.explain.source === "guided" && d.explain.match === "none");
       const pref = store.get(FULL_KEY, null), open = pref ?? !d.hints; // without hints the prose is the only explanation
@@ -497,8 +551,10 @@ async function mountStudy(slot, summary, opts = {}) {
         <div class="pv">${mine}<button data-step="0">start</button>${pv}</div>
         <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
         <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div>
-        <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${d.classification}">${esc(d.classification)}</span></div></div></div>
-        ${ctx}<div class="small">${tags}</div>${links}</div>${full}`;
+        <div class="fact"><div class="l">In the game</div><div class="v"><span class="chip ${esc(d.classification)}">${esc(d.classification)}</span></div></div></div>
+        ${ctx}<div class="small">${tags}</div>${links}
+        <p class="small muted">${prompt}${idea ? ` <span>${esc(cap(idea))}</span>` : ""}</p>
+        ${analysisHandoff(d.fen, d.color)}</div>${full}`;
     }
   }
   function hintStrip() {
@@ -589,6 +645,7 @@ async function mountStudy(slot, summary, opts = {}) {
   root.addEventListener("toggle", (e) => { if (e.target.matches("details.full")) store.set(FULL_KEY, e.target.open); }, true);
   root.addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.a === "copy-pgn") { if (st.revealed) copyStudyPgn(b, d); return; }
     b.blur(); // so Enter / Space go to the shortcuts, not back to this button
     if (b.dataset.step != null) stepTo(+b.dataset.step);
     else if (b.dataset.g) commit(+b.dataset.g);
@@ -596,7 +653,7 @@ async function mountStudy(slot, summary, opts = {}) {
             go: () => commit(S.suggestGrade(result()), false), skip, unretire }[b.dataset.a] || (() => {}))();
   });
   drawPanel(); drawBoard();
-  if (opts.move && d.legal[opts.move]) onUserMove(opts.move); // deep link: #/pos/<id>?move=e2e4
+  if (opts.move && Object.hasOwn(d.legal, opts.move)) onUserMove(opts.move); // deep link: #/pos/<id>?move=e2e4
   else if (opts.reveal) reveal();
   return {
     id: d.id, retry: !!retry,
@@ -697,7 +754,7 @@ function studyKpi() {
 function viewDashboard(root) {
   const I = DATA.index, m = I.meta, t = I.time, c = I.conversion, ts = I.tactics;
   const kpis = [
-    [m.rating ?? "–", `current rapid rating (${m.rating_date || "–"})`], [m.peak ?? "–", `peak (${m.peak_date || "–"})`],
+    [m.rating ?? "–", `${S.ratingLabel(m.time_class)} (${m.rating_date || "–"})`], [m.peak ?? "–", `peak (${m.peak_date || "–"})`],
     [m.rating != null ? m.target - m.rating : "–", `points to ${m.target}`], [m.reviewed, `games reviewed of ${m.games}`],
     [m.per100.blunder, "blunders per 100 moves"],
   ].map(([v, l]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join("") + `<span class="studykpi">${studyKpi()}</span>`;
@@ -710,14 +767,14 @@ function viewDashboard(root) {
   const maxP = Math.max(1, ...I.phases.map((p) => +p.blunder || 0), ...I.phases.map((p) => +p.mistake || 0));
   const barCell = (v) => `<td class="r"><span class="bar" style="width:${(60 * (+v || 0)) / maxP}px"></span>${esc(v)}</td>`;
   const phases = `<table class="phases"><tr><th>phase</th><th class="r">moves</th><th class="r">inacc./100</th><th class="r">mistakes/100</th><th class="r">blunders/100</th><th class="r">avg win% lost</th></tr>
-    ${I.phases.map((p) => `<tr class="click" onclick="location.hash='#/train?phase=${p.phase}'"><td>${p.phase}</td><td class="r">${p.moves}</td><td class="r">${p.inaccuracy}</td>${barCell(p.mistake)}${barCell(p.blunder)}<td class="r">${p.avg_drop}</td></tr>`).join("")}</table>`;
+    ${I.phases.map((p) => `<tr class="click" data-phase="${esc(p.phase)}"><td><a href="#/train?phase=${encodeURIComponent(p.phase)}">${esc(p.phase)}</a></td><td class="r">${p.moves}</td><td class="r">${p.inaccuracy}</td>${barCell(p.mistake)}${barCell(p.blunder)}<td class="r">${p.avg_drop}</td></tr>`).join("")}</table>`;
   const openTable = (color) => `<div><h3>As ${cap(color)}</h3><div class="table-wrap"><table><tr><th>opening</th><th class="r">games</th><th class="r">score</th><th class="r">errors/100</th></tr>
     ${(I.openings[color] || []).map((o) => `<tr><td>${esc(o.family)} ${o.flag ? `<span class="chip weak">weak</span>` : ""}</td><td class="r">${o.n}</td><td class="r">${Math.round(o.score * 100)}%</td><td class="r">${o.err100 ?? "–"}</td></tr>`).join("")}</table></div></div>`;
   const spent = Object.entries(t.spent_by_phase).map(([k, v]) => `${k} ${v}s`).join(" · ");
   const losses = Object.entries(I.endings.losses || {}).slice(0, 6).map(([k, v]) => `<span class="chip">${esc(k)} ${v}</span>`).join("");
   root.innerHTML = `<div class="section-title"><h1>Road to ${m.target} — ${esc(m.user)}</h1><span class="muted small">built ${esc(m.generated)}</span></div>
     <div class="kpis">${kpis}</div>
-    <div class="card"><div class="section-title"><h2>Rating</h2><span class="muted small">daily closing rapid rating, dashed line = target</span></div>${ratingChart(I.rating, m.target)}</div>
+    <div class="card"><div class="section-title"><h2>Rating</h2><span class="muted small">${S.ratingLabel(m.time_class, "daily closing")}, dashed line = target</span></div>${ratingChart(I.rating, m.target)}</div>
     <div class="grid g2" style="margin-top:1rem">
       <div class="card"><div class="section-title"><h2>Top 5 things to fix</h2><span class="muted small">points lost per 100 games; categories overlap</span></div>${top5}</div>
       <div><div class="card"><h2>Errors by phase</h2>${phases}</div>
@@ -732,12 +789,16 @@ function viewDashboard(root) {
           <dt>Opponent errors punished</dt><dd>${ts.punished}/${ts.chances} (${ratio(ts.punished, ts.chances)})</dd>
           <dt>Hung pieces</dt><dd>${ts.hung} (${ts.games ? (ts.hung / ts.games).toFixed(2) : "–"} per game)</dd>
           <dt>Losses by</dt><dd>${losses}</dd></dl>
-          ${c.thrown_games.length ? `<details><summary>Recent thrown-away wins (${c.thrown_games.length})</summary><ul class="small">${c.thrown_games.map((x) => `<li><a href="#/game/${x.uuid}">${x.date} · ${esc(x.opening)} · ${x.result}</a></li>`).join("")}</ul></details>` : ""}</div>
+          ${c.thrown_games.length ? `<details><summary>Recent thrown-away wins (${c.thrown_games.length})</summary><ul class="small">${c.thrown_games.map((x) => `<li><a href="${gameHash(x.uuid)}">${esc(x.date)} · ${esc(x.opening)} · ${esc(x.result)}</a></li>`).join("")}</ul></details>` : ""}</div>
       </div></div>
     <div class="card" style="margin-top:1rem"><h2>Openings</h2><p class="muted small">Families with enough games; <span class="chip weak">weak</span> = scores ≥5 points below your average with that colour.</p>
       <div class="grid g2">${openTable("white")}${openTable("black")}</div></div>
     <p class="muted small" style="margin-top:1rem">Explanations: ${m.explanations.guided} guided (LLM explains Stockfish's move), ${m.explanations.unguided} unguided (model's own pick). Stockfish evals are authoritative; model text can be wrong.</p>`;
   bindRatingHover($("#rating-chart"), I.rating);
+  root.addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-phase]");
+    if (row && !e.target.closest("a")) location.hash = `#/train?phase=${encodeURIComponent(row.dataset.phase)}`;
+  });
   onProgress = () => { const k = $(".studykpi", root); if (k) k.innerHTML = studyKpi(); };
 }
 
@@ -982,8 +1043,8 @@ function viewPositions(root, q) {
     };
     $(".list", root).innerHTML = `<tr><th>date</th><th>opening</th><th class="r">move</th><th>played</th><th>Stockfish</th><th class="r">win% lost</th><th>type</th><th>tags</th><th>hint</th><th>study</th></tr>` +
       list.slice(0, limit).map((p) => `<tr class="click" data-id="${esc(p.id)}"><td class="num c-date">${p.date}</td><td class="c-open">${esc(p.opening)}</td><td class="r c-mv">${p.move_number}${p.color === "black" ? "…" : "."}</td>
-        <td class="c-played">${esc(p.played_san)}</td><td class="c-best"><b>${esc(p.best_san)}</b></td><td class="r c-loss">${Math.round(p.win_prob_loss)}</td><td class="c-type"><span class="chip ${p.classification}">${p.classification}</span></td>
-        <td class="c-tags">${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${p.phase}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td class="studycell">${srs(p.id)}</td></tr>`).join("") +
+        <td class="c-played">${esc(p.played_san)}</td><td class="c-best"><b>${esc(p.best_san)}</b></td><td class="r c-loss">${Math.round(p.win_prob_loss)}</td><td class="c-type"><span class="chip ${esc(p.classification)}">${esc(p.classification)}</span></td>
+        <td class="c-tags">${p.tags.filter((x) => x !== p.phase).map((x) => `<span class="chip">${esc(tagLabel(x))}</span>`).join("")}<span class="chip">${esc(p.phase)}</span></td><td class="hintcell" title="${esc(p.idea || (p.themes || []).join(", "))}">${esc(p.idea || (p.themes || []).join(", ") || "–")}</td><td class="studycell">${srs(p.id)}</td></tr>`).join("") +
       (list.length > limit ? `<tr class="more"><td colspan="10"><button data-more>show all ${list.length}</button></td></tr>` : "");
   };
   root.addEventListener("input", (e) => { if (e.target.type === "search") { text = e.target.value; draw(); } });
@@ -1018,7 +1079,7 @@ async function viewGames(root, q, t) {
     const list = games.filter((g) => (!res || g.result === res) && (!onlyPos || g.positions) && (!t || `${g.opening} ${g.opp} ${g.date} ${g.how}`.toLowerCase().includes(t)));
     $(".count", root).textContent = `${list.length} games`;
     $(".list", root).innerHTML = `<tr><th>date</th><th>colour</th><th>opponent</th><th>result</th><th>opening</th><th class="r">mistakes</th><th class="r">blunders</th><th class="r">study</th></tr>` +
-      list.slice(0, limit).map((g) => `<tr class="click" data-uuid="${g.uuid}"><td class="num c-date">${g.date}</td><td class="c-color">${g.color}</td><td class="c-opp">${esc(g.opp)} <span class="muted">(${g.opp_rating})</span></td>
+      list.slice(0, limit).map((g) => `<tr class="click" data-uuid="${esc(g.uuid)}"><td class="num c-date">${g.date}</td><td class="c-color">${g.color}</td><td class="c-opp">${esc(g.opp)} <span class="muted">(${g.opp_rating})</span></td>
       <td class="c-res"><span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${g.result}</span> <span class="muted small">${esc(g.how)}</span></td><td class="c-open">${esc(g.opening)}</td>
       <td class="r c-mist">${g.reviewed ? g.mistakes : "–"}</td><td class="r c-bl">${g.reviewed ? g.blunders : "–"}</td><td class="r c-study">${g.positions || ""}</td></tr>`).join("") +
       (list.length > limit ? `<tr class="more"><td colspan="8"><button data-more>show ${Math.min(500, list.length - limit)} more</button></td></tr>` : "");
@@ -1027,7 +1088,7 @@ async function viewGames(root, q, t) {
   root.addEventListener("change", (e) => { if (e.target.matches("[data-res]")) res = e.target.value; if (e.target.matches("[data-pos]")) onlyPos = e.target.checked; draw(); });
   root.addEventListener("click", (e) => {
     if (e.target.matches("[data-more]")) { limit += 500; draw(); return; }
-    const tr = e.target.closest("tr[data-uuid]"); if (tr) location.hash = `#/game/${tr.dataset.uuid}`;
+    const tr = e.target.closest("tr[data-uuid]"); if (tr) location.hash = gameHash(tr.dataset.uuid);
   });
   draw();
 }
@@ -1035,61 +1096,67 @@ async function viewGames(root, q, t) {
 async function viewGame(root, uuid, q, t) {
   const g = await getGame(uuid);
   if (!isLive(t)) return;
-  const n = g.san.length, me = (i) => (i % 2 === 0) === (g.color === "white");
-  let cur = q.has("ply") ? Math.max(0, Math.min(n, +q.get("ply"))) : 0;
+  const n = g.san.length, me = (i) => sideToMove(g.fens[i]) === g.color;
+  const clampPly = (ply) => Number.isInteger(ply) ? Math.max(0, Math.min(n, ply)) : 0;
+  let cur = clampPly(Number(q.get("ply")));
+  const original = originalGameLink(g.url);
   const players = g.color === "white" ? [`you (${g.rating})`, `${g.opp} (${g.opp_rating})`] : [`${g.opp} (${g.opp_rating})`, `you (${g.rating})`];
   root.innerHTML = `<p class="small"><a href="#/games">← Games</a></p>
     <div class="section-title"><h1>${esc(players[0])} vs ${esc(players[1])}</h1>
-    <span class="muted small">${g.date} · ${esc(g.opening)} · <span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${g.result}</span> ${esc(g.how)} · <a href="${esc(g.url)}" target="_blank" rel="noopener">chess.com ↗</a></span></div>
+    <span class="muted small">${esc(g.date)} · ${esc(g.opening)} · <span class="chip ${g.result === "win" ? "good" : g.result === "loss" ? "weak" : ""}">${esc(g.result)}</span> ${esc(g.how)}${original ? ` · ${original}` : ""}</span></div>
     <div class="study"><div class="boardcol"><div class="bslot"></div>
       <div class="boardbar gamectl"><button data-a="first">⏮</button><button data-a="prev">◀</button><button data-a="next">▶</button><button data-a="last">⏭</button>
       <span class="grow muted small pos"></span><button data-a="flip">⇅ Flip</button></div><div class="legend"></div></div>
     <div class="panel"><div class="card">${g.reviewed ? `<div class="section-title"><h2>Your win chance</h2><span class="muted small">dots = your mistakes / blunders; ringed = study position</span></div><div class="ec"></div>` : `<p class="muted">This game has no local Stockfish review; only the moves are shown.</p>`}</div>
-      <div class="card"><div class="moves"></div></div><div class="here"></div></div></div>`;
+      <div class="card"><div class="handoff"></div><div class="moves"></div></div><div class="here"></div></div></div>`;
   const svg = boardEl(); $(".bslot", root).appendChild(svg);
   const board = new Board(svg, g.color);
   const q4 = { blunder: "??", mistake: "?", inaccuracy: "?!" };
   $(".moves", root).innerHTML = g.san.map((s, i) => {
-    const c = g.cls ? g.cls[i] : null;
-    return `${i % 2 === 0 ? `<div class="mn">${i / 2 + 1}.</div>` : ""}<div class="mv ${me(i) ? "me" : ""}" data-i="${i}">${esc(s)}${c ? `<span class="q ${c}">${q4[c]}</span>` : ""}</div>`;
-  }).join("") + (n % 2 ? "<div></div>" : "");
+    const c = g.cls?.[i], black = sideToMove(g.fens[i]) === "black";
+    const number = !black || i === 0 ? `<div class="mn">${esc(S.fenMoveLabel(g.fens[i]))}</div>` : "";
+    return `${number}${black && i === 0 ? "<div></div>" : ""}<div class="mv ${me(i) ? "me" : ""}" data-i="${i}">${esc(s)}${Object.hasOwn(q4, c) ? `<span class="q ${esc(c)}">${q4[c]}</span>` : ""}</div>`;
+  }).join("") + (n && sideToMove(g.fens[n - 1]) === "white" ? "<div></div>" : "");
   function draw() {
     const nextMove = cur < n ? cur : null, flagged = nextMove != null && g.cls && g.cls[nextMove] && me(nextMove) && g.cls[nextMove] !== "inaccuracy";
     const arrows = flagged ? [[g.uci[nextMove], "played"], [g.best_uci[nextMove], "best"]] : [];
-    board.set({ fen: g.fens[cur], last: cur ? g.uci[cur - 1] : null, arrows });
-    $(".pos", root).textContent = cur ? `after ${moveLabel(cur - 1, g.san[cur - 1])}` : "start";
+    const fen = g.fens[cur];
+    board.set({ fen, last: cur ? g.uci[cur - 1] : null, arrows });
+    $(".pos", root).textContent = cur ? `after ${S.fenMoveLabel(g.fens[cur - 1], g.san[cur - 1])}` : "start";
     $(".legend", root).innerHTML = flagged ? `<span><i style="background:#d93b3b"></i>your move</span><span><i style="background:#15a12b"></i>Stockfish</span>` : "";
     $$(".mv", root).forEach((el) => el.classList.toggle("cur", +el.dataset.i === cur - 1));
     const curEl = $(".mv.cur", root); if (curEl) { const box = $(".moves", root); box.scrollTop = curEl.offsetTop - box.offsetTop - box.clientHeight / 2; }
-    if (g.reviewed) { $(".ec", root).innerHTML = evalChart(g, cur); bindEval(); }
+    if (g.reviewed) { tip.hide(); $(".ec", root).innerHTML = evalChart(g, cur); bindEval(); }
     let here = "";
     if (g.reviewed && nextMove != null) {
       const i = nextMove, c = g.cls[i], who = me(i) ? "You" : "Opponent";
-      here += `<div class="card"><p><b>${moveLabel(i, "")}</b> ${who} to move · Stockfish ${esc(g.ev[i])} · your win chance ${pct(g.wp[i])}</p>`;
-      if (c) here += `<p>${who} played <b>${esc(g.san[i])}</b> — <span class="q ${c}">${c}</span>, win chance ${pct(g.wp[i])} → ${pct(g.wp[i + 1])}. Stockfish preferred <b>${esc(g.best_san[i] || "?")}</b>${g.pv[i] ? ` <span class="muted small">(${esc(g.pv[i].join(" "))})</span>` : ""}.</p>`;
+      here += `<div class="card"><p><b>${esc(S.fenMoveLabel(fen))}</b> ${who} to move · Stockfish ${esc(g.ev[i])} · your win chance ${pct(g.wp[i])}</p>`;
+      if (c) here += `<p>${who} played <b>${esc(g.san[i])}</b> — <span class="q ${esc(c)}">${esc(c)}</span>, win chance ${pct(g.wp[i])} → ${pct(g.wp[i + 1])}. Stockfish preferred <b>${esc(g.best_san[i] || "?")}</b>${g.pv?.[i]?.length ? ` <span class="muted small">(${esc(g.pv[i].join(" "))})</span>` : ""}.</p>`;
       else here += `<p class="muted small">Next: ${esc(g.san[i])}${g.best_san[i] && g.best_san[i] !== g.san[i] ? ` (Stockfish: ${esc(g.best_san[i])})` : ""}</p>`;
       here += `</div>`;
     }
-    const d = g.positions[String(cur)];
+    const d = g.positions?.[String(cur)];
     if (d) here += `<div class="card"><div class="section-title"><h2>Study position</h2><a href="#/pos/${encodeURIComponent(d.id)}">Train it →</a></div>
-      <p class="small">You played <b style="color:var(--blunder)">${esc(d.played_san)}</b> (${esc(d.eval_before)} → ${esc(d.eval_after)}); Stockfish: <b>${esc(d.best_san)}</b> — ${esc(d.pv_san.join(" "))}</p>
+      <p class="small">You played <b style="color:var(--blunder)">${esc(d.played_san)}</b> (${esc(d.eval_before)} → ${esc(d.eval_after)}); Stockfish: <b>${esc(d.best_san)}</b>${d.pv_san?.length ? ` — ${esc(d.pv_san.join(" "))}` : ""}</p>
       <div class="small">${d.tags.filter((t) => t !== d.phase).map((t) => `<span class="chip">${esc(tagLabel(t))}</span>`).join("")}</div>
       <details ${q.get("explain") === "1" ? "open" : ""}><summary>LLM explanation</summary>${explainHtml(d)}</details></div>`;
+    $(".handoff", root).innerHTML = analysisHandoff(fen, g.color);
     $(".here", root).innerHTML = here;
-    history.replaceState(null, "", `#/game/${uuid}?ply=${cur}`);
+    q.set("ply", String(cur));
+    history.replaceState(null, "", `${gameHash(uuid)}?${q}`);
   }
   function bindEval() {
     const svg2 = $("#eval-chart", root); if (!svg2) return;
     const W = svg2.viewBox.baseVal.width, L = 30, R = 8;
-    const plyAt = (e) => { const b = svg2.getBoundingClientRect(); return Math.max(0, Math.min(n, Math.round(((((e.clientX - b.left) / b.width) * W - L) / (W - L - R)) * n))); };
+    const plyAt = (e) => { const b = svg2.getBoundingClientRect(); return Math.round(((((e.clientX - b.left) / b.width) * W - L) / (W - L - R)) * n); };
     const hover = $("[data-hover]", svg2);
     // a tap jumps to that move (the panel then says what happened), so the tooltip is for the mouse only
-    hover.addEventListener("pointermove", (e) => { if (e.pointerType !== "mouse") return; const p = plyAt(e); tip.show(e, p ? `${moveLabel(p - 1, esc(g.san[p - 1]))} · win ${pct(g.wp[p])} · ${esc(g.ev[p])}` : `start · ${esc(g.ev[0])}`); });
+    hover.addEventListener("pointermove", (e) => { if (e.pointerType !== "mouse") return; const p = clampPly(plyAt(e)); tip.show(e, p ? `${esc(S.fenMoveLabel(g.fens[p - 1], g.san[p - 1]))} · win ${pct(g.wp[p])} · ${esc(g.ev[p])}` : `start · ${esc(g.ev[0])}`); });
     hover.addEventListener("pointerleave", tip.hide);
-    hover.addEventListener("click", (e) => { cur = plyAt(e); draw(); });
-    $$(".mk", svg2).forEach((m) => m.addEventListener("click", () => { tip.hide(); cur = +m.dataset.ply; draw(); }));
+    hover.addEventListener("click", (e) => go(plyAt(e)));
+    $$(".mk", svg2).forEach((m) => m.addEventListener("click", () => go(Number(m.dataset.ply))));
   }
-  const go = (k) => { cur = Math.max(0, Math.min(n, k)); draw(); };
+  const go = (k) => { cur = clampPly(k); draw(); };
   // touch: swipe the board sideways to step (left = next move); vertical swipes still scroll the page
   let swipe = null;
   svg.addEventListener("pointerdown", (e) => { if (e.pointerType === "touch") swipe = { x: e.clientX, y: e.clientY }; });
@@ -1099,14 +1166,30 @@ async function viewGame(root, uuid, q, t) {
     const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y; swipe = null;
     if (Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(cur + (dx < 0 ? 1 : -1));
   });
+  const actions = {
+    __proto__: null,
+    first: () => go(0), prev: () => go(cur - 1), next: () => go(cur + 1), last: () => go(n), flip: () => board.flip(),
+    "copy-pgn": (button) => {
+      const d = g.positions?.[String(cur)];
+      copyStudyPgn(button, {
+        fen: g.fens[cur], color: d?.color ?? g.color, hints: d?.hints, pv_san: d?.pv_san?.length ? d.pv_san : g.pv?.[cur],
+        best_san: d?.best_san ?? g.best_san?.[cur], played_san: d?.played_san ?? g.san[cur],
+        eval_before: d?.eval_before ?? g.ev?.[cur], win_prob_loss: d?.win_prob_loss ?? g.drop?.[cur],
+        classification: d?.classification ?? g.cls?.[cur],
+      });
+    },
+  };
   root.addEventListener("click", (e) => {
     const mv = e.target.closest(".mv"); if (mv) return go(+mv.dataset.i + 1);
     const b = e.target.closest("button[data-a]"); if (!b) return;
-    ({ first: () => go(0), prev: () => go(cur - 1), next: () => go(cur + 1), last: () => go(n), flip: () => board.flip() })[b.dataset.a]();
+    actions[b.dataset.a]?.(b);
   });
   current = { key(e) {
-    if (e.key === "ArrowRight") go(cur + 1); else if (e.key === "ArrowLeft") go(cur - 1);
-    else if (e.key === "Home") go(0); else if (e.key === "End") go(n); else if (e.key === "f" || e.key === "F") board.flip();
+    if (e.key === "ArrowRight") { e.preventDefault(); go(cur + 1); }
+    else if (e.key === "ArrowLeft") { e.preventDefault(); go(cur - 1); }
+    else if (e.key === "Home") { e.preventDefault(); go(0); }
+    else if (e.key === "End") { e.preventDefault(); go(n); }
+    else if (e.key === "f" || e.key === "F") board.flip();
   } };
   draw();
 }
@@ -1127,7 +1210,7 @@ async function route() {
     else if (name === "positions") viewPositions(fresh, q);
     else if (name === "pos") await viewPosition(fresh, decodeURIComponent(parts.slice(1).join("/")), q, t);
     else if (name === "games") await viewGames(fresh, q, t);
-    else if (name === "game") await viewGame(fresh, parts[1], q, t);
+    else if (name === "game" && parts.length === 2) await viewGame(fresh, decodeURIComponent(parts[1]), q, t);
     else fresh.innerHTML = `<p class="pad">Not found. <a href="#/">Dashboard</a></p>`;
   } catch (err) {
     console.error(err);
@@ -1179,7 +1262,7 @@ async function boot() {
   $("#theme").addEventListener("click", () => {
     const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
     document.documentElement.dataset.theme = dark ? "light" : "dark";
-    localStorage.setItem("cl.theme", document.documentElement.dataset.theme);
+    try { localStorage.setItem("cl.theme", document.documentElement.dataset.theme); } catch { /* still apply the theme */ }
   });
   $("#help").addEventListener("click", () => $("#keys").showModal());
   $("#mastery-rule").textContent = MASTERY_HELP;
@@ -1189,7 +1272,7 @@ async function boot() {
     DATA.canon = S.canonicalMap(index.positions);
     DATA.byId = new Map(index.positions.map((p) => [p.id, p]));
     DATA.uniq = index.positions.filter((p) => DATA.canon.get(p.id) === p.id);
-    $("#who").textContent = `${index.meta.user} · ${index.meta.rating ?? ""}`;
+    $("#who").textContent = index.meta.rating == null ? index.meta.user : `${index.meta.user} · ${index.meta.rating}`;
   } catch (err) {
     console.error(err);
     $("#app").innerHTML = `<div class="card"><h2>No data bundle</h2><p>Run <code>uv run unblunder web serve</code> (it builds <code>web/dist/data</code> first).</p><p class="muted small">${esc(err.message)}</p></div>`;
