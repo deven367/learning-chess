@@ -136,7 +136,7 @@ Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>E
 uvx unblunder refresh
 ```
 
-Run both from the folder where you ran `start`. `start` prints them as `uv run unblunder …`, the form for a clone; outside one, use `uvx unblunder …`, or plain `unblunder …` after `pip install unblunder` or `uv tool install unblunder`.
+Run both from the folder where you ran `start`. `start` prints them matching how you launched it (`uvx unblunder …`, `uv run unblunder …` in a clone, or plain `unblunder …` after `pip install unblunder` or `uv tool install unblunder`).
 
 It fetches new games incrementally, Stockfish-reviews only the uncached games inside the reviewed window, recomputes the patterns and report, and publishes them to `web/dist/` if that folder exists. It analyzes rapid games unless you pass `--time-class` (`start` prints the exact command to use). It does not rebuild the study app's position deck. Flags, locking, the `insights.json` schema and failure statuses: [docs/refresh.md](docs/refresh.md).
 

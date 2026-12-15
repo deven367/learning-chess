@@ -140,8 +140,10 @@ def cli_command() -> str:
     """Return the command prefix for this installation."""
     if (Path(__file__).resolve().parents[1] / "pyproject.toml").is_file():
         return "uv run unblunder"
-    # uvx stores ephemeral tool environments under archive-v0, even with a custom cache.
-    if Path(sys.prefix).resolve().parent.name == "archive-v0":
+    # uvx stores ephemeral tool environments under archive-v0 (or environments-v* in older uv),
+    # even with a custom cache.
+    env_parent = Path(sys.prefix).resolve().parent.name
+    if env_parent == "archive-v0" or env_parent.startswith("environments-v"):
         return "uvx unblunder"
     return "unblunder"
 
