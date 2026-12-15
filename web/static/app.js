@@ -375,7 +375,7 @@ function explainHtml(d) {
 // ------------------------------------------------------------------ progressive hints
 
 const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
-const HINT_DEPTH = 18; // `unblunder hints` default depth; hints.jsonl rows don't record it
+const HINT_DEPTH = 18; // fallback depth label when a legacy hint row omits `depth`
 const MAX_ATTEMPTS = 2; // first wrong move: "try again"; second wrong move reveals
 const WRONG_FLASH_MS = 600; // a wrong first try stays on the board this long before it resets to the start
 // Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
@@ -481,10 +481,11 @@ async function mountStudy(slot, summary, opts = {}) {
       : st.wrong ? `<span><i style="background:#2f7ed8;opacity:.45"></i>your first try</span><span>Drag or click a piece for your second try.</span>`
       : `<span>Drag or click a piece to answer.</span>`;
   }
+  const fromLink = Boolean(opts.reveal || (opts.move && Object.hasOwn(d.legal, opts.move)));
   const playMove = (uci) => onMove(uci, true);
   function onMove(uci, user) { // user: false for the move of a deep link
     if (st.revealed || st.committed) return;
-    st.attempts++;
+    if (user) st.attempts++;
     if (uci === d.best_uci) { st.you = uci; st.ok = true; reveal(user); return; }
     if (st.attempts >= MAX_ATTEMPTS) { st.you = uci; reveal(user); return; }
     // first miss: say so, show the try on the board for a moment, then reset it (the try stays visible faintly)
@@ -497,7 +498,7 @@ async function mountStudy(slot, summary, opts = {}) {
   function reveal(user = true) {
     if (st.revealed) return;
     st.revealed = true; st.flash = null; st.step = !st.you ? 0 : onLine() ? 1 : -1;
-    const plan = S.revealPlan({ user, train, retry: !!retry, ...result() });
+    const plan = S.revealPlan({ user: user && !fromLink, train, retry: !!retry, ...result() });
     if (plan.record) st.logged = opts.onReveal(result());
     st.auto = plan.autoAdvance && !!st.logged;
     drawPanel(); drawBoard();
@@ -915,7 +916,13 @@ async function viewTrain(root, q) {
           advance(); save(); show();
         },
         onRetry: step(() => S.commitRetry(sess, id, ctx())),
-        onLearnt: step(() => S.commitLearnt(sess, id, ctx())),
+        onLearnt: () => {
+          fresh();
+          const out = S.commitLearnt(sess, id, ctx());
+          if (out?.event) PROG.record(out.event);
+          else if (!PROG.card(id)?.mastered) PROG.record({ id, kind: "learnt" });
+          save(); show();
+        },
         onSkip: step(() => skipCard(id)),
       });
       if (stale && isLive(t)) { show(); return; }
@@ -942,7 +949,7 @@ async function viewTrain(root, q) {
     if (ok) store.set(SKIPS_KEY, { ...skips(), [id]: now });
     return ok;
   }
-  const passFailed = (id) => { fresh(); skipCard(id); save(); show(); }; // move on, nothing logged (counted as skipped)
+  const passFailed = (id) => { fresh(); S.commitSkip(sess, id, { now: Date.now() }); save(); show(); }; // move on, no 24 h skip saved
 
   function summary() {
     const slot = $(".slot", root), n = list().length, c = studyCounts(list());
@@ -1001,6 +1008,7 @@ async function viewTrain(root, q) {
     if (!ctl) { if (!sess.queue.length) nextSession(); else if (sess.done) summary(); return; }
     if (!ctl.pristine()) return;
     fresh(); // the card on screen is untouched here: was it retired / reviewed elsewhere? then move on
+    if (S.answered(sess, ctl.id)) return; // another tab in this browser still owns this card's answer screen
     if (S.peekCurrent(sess, PROG.cards, { includeMastered: incl() }) !== ctl.id) show();
   };
   onResume = () => { // the tab was left open on an untouched card (or a summary) for long: start afresh

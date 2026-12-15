@@ -405,8 +405,9 @@ export function sessionCurrent(sess, cards, { includeMastered = false, now = Dat
   resumeSession(sess);
   while (sess.i < sess.queue.length) {
     const id = sess.queue[sess.i], c = cards.get(id);
-    const unwanted = c && (c.mastered ? !includeMastered : !sess.retry && !retrying(sess, id) && c.due != null && c.due > now);
-    if (!unwanted || id === sess.pinned) return id;
+    if (retrying(sess, id) || id === sess.pinned) return id;
+    const unwanted = c && (c.mastered ? !includeMastered : !sess.retry && c.due != null && c.due > now);
+    if (!unwanted) return id;
     if (!sess.results[id] && !sess.elsewhere.includes(id)) sess.elsewhere.push(id);
     leave(sess);
   }

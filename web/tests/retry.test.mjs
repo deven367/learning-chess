@@ -126,3 +126,16 @@ test("moving on clears the retry", () => {
   assert.equal(t.sess.retrying, null);
   assert.equal(S.retrying(t.sess, t.id()), null);
 });
+
+test("retrying a deep-linked retired card stays on that card across repeated retries", () => {
+  const t = start(3), [a] = t.sess.queue;
+  t.log.push(S.makeEvent({ id: a, kind: "learnt", ts: t.now - 1000, dev: "d", eid: "m0" }));
+  t.cards = S.replay(t.log).cards;
+  t.sess.pinned = a;
+  assert.equal(t.id(), a);
+  t.retry();
+  assert.equal(t.id(), a);
+  t.reveal(MISS, a);
+  t.retry();
+  assert.equal(t.id(), a);
+});
