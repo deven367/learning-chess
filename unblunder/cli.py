@@ -136,6 +136,16 @@ def cmd_all(args):
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
 
 
+def cli_command() -> str:
+    """Return the command prefix for this installation."""
+    if (Path(__file__).resolve().parents[1] / "pyproject.toml").is_file():
+        return "uv run unblunder"
+    # uvx stores ephemeral tool environments under archive-v0, even with a custom cache.
+    if Path(sys.prefix).resolve().parent.name == "archive-v0":
+        return "uvx unblunder"
+    return "unblunder"
+
+
 def cmd_start(args):
     """Everything from a username: get Stockfish, fetch your chess.com or lichess games, review, patterns, hints, report."""
     from collections import Counter
@@ -179,11 +189,12 @@ def cmd_start(args):
     for step in (cmd_review, cmd_extract, cmd_patterns, *(() if args.no_hints else (cmd_hints,)), cmd_report):
         step(args)
     flag = "" if tc == "rapid" else f" --time-class {tc}"
+    cmd = cli_command()
     print(f"start: done in {time.perf_counter() - t0:.0f}s. {user} on {site_name}, {tc} games")
     print(f"  report      {args.out}/report.html")
     print(f"  patterns    {args.out}/patterns.md")
-    print(f"  study app   uv run unblunder web serve{flag}")
-    print(f"  later       uv run unblunder refresh{flag}   (fetches and reviews only new games)")
+    print(f"  study app   {cmd} web serve{flag}")
+    print(f"  later       {cmd} refresh{flag}   (fetches and reviews only new games)")
 
 
 def cmd_refresh(args):
