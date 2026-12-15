@@ -26,38 +26,50 @@ curl -fsSL --create-dirs -o .claude/skills/unblunder/SKILL.md https://raw.github
 curl -fsSL --create-dirs -o .agents/skills/unblunder/SKILL.md https://raw.githubusercontent.com/deven367/unblunder/main/SKILL.md
 ```
 
-Run it from your workspace root, then tell the agent your Chess.com or Lichess username. It clones the repo, runs `start` and reports your top three patterns.
+Run it from your workspace root, then tell the agent your Chess.com or Lichess username. It runs `uvx unblunder start` (no clone needed) and reports your top three patterns.
 
 **Without installing the skill**, paste this prompt into Claude Code, Codex or another coding agent:
 
 ```text
-Set up https://github.com/deven367/unblunder for my lichess account <username>: clone it, follow its SKILL.md, and show me my top three patterns.
+Set up https://github.com/deven367/unblunder for my lichess account <username>: follow its SKILL.md and show me my top three patterns.
 ```
 
 Swap `lichess` for `chess.com` if that is where you play, or let the [builder](https://stilltrying.io/unblunder/#start) write it for you.
 
 ## Quick start
 
-You need Git and [`uv`](https://docs.astral.sh/uv/). If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`.
-
-```bash
-git clone https://github.com/deven367/unblunder && cd unblunder
-uv sync
-```
+You only need [`uv`](https://docs.astral.sh/uv/) (or Python 3.11+ with `pip install unblunder`). No clone required: run it from the folder where you want your games and report to live.
 
 **Chess.com**
 
 ```bash
-uv run unblunder start <username>
+uvx unblunder start <username>
 ```
 
 **Lichess**
 
 ```bash
-uv run unblunder start <username> --site lichess
+uvx unblunder start <username> --site lichess
 ```
 
-`start` fetches your games, picks the time class you play most, reviews your 500 most recent games of it with Stockfish (cached in `work/`, so re-running is quick) and writes `reports/out/report.html`. The review is the slow step; let it finish, then open the report.
+With pip: `pip install unblunder`, then `unblunder start <username>` (add `--site lichess` for Lichess).
+
+`start` fetches your games, picks the time class you play most, reviews your 500 most recent games of it with Stockfish (cached in `work/`, so re-running is quick) and writes `reports/out/report.html`, all under the current folder. The review is the slow step; let it finish, then open the report.
+
+If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`.
+
+<details>
+<summary>From source (development, systemd or launchd)</summary>
+
+You need Git and `uv`. In a clone, every command runs as `uv run unblunder …`, which is the form `start` prints:
+
+```bash
+git clone https://github.com/deven367/unblunder && cd unblunder
+uv sync
+uv run unblunder start <username>                  # add --site lichess for Lichess
+```
+
+</details>
 
 <details>
 <summary>Useful flags & manual pipeline</summary>
@@ -65,11 +77,11 @@ uv run unblunder start <username> --site lichess
 - `--last 2000` reviews more games; `--last 0` reviews all of them.
 - `--time-class blitz` (or `rapid`, `bullet`, `classical`, `daily`) overrides the automatic choice.
 - `--workers N` sets how many Stockfish processes run in parallel (default 12, or your CPU count if lower).
-- `--goal 1800`, placed **before** the subcommand (`uv run unblunder --goal 1800 start <username>`), sets the rating goal in the report title. By default it is the next round hundred at least 150 above your current rating.
+- `--goal 1800`, placed **before** the subcommand (`uvx unblunder --goal 1800 start <username>`), sets the rating goal in the report title. By default it is the next round hundred at least 150 above your current rating.
 
 Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored.
 
-To run the steps yourself:
+To run the steps yourself from a clone:
 
 ```bash
 bash scripts/get_stockfish.sh
@@ -113,7 +125,7 @@ For Lichess, fetch with `scripts/fetch_lichess_games.py` instead. `all` runs rev
 **Study app.** Builds `web/dist/` and serves it at http://127.0.0.1:8765/:
 
 ```bash
-uv run unblunder web serve
+uvx unblunder web serve
 ```
 
 Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>Enter</kbd> next, <kbd>1</kbd>–<kbd>4</kbd> grade, <kbd>F</kbd> flip, <kbd>?</kbd> help. Progress is stored in the browser and synced between devices through the server (`work/study_progress.json`). The server has **no login**: keep it on loopback or a private network. The app works but is maintenance-only (bug fixes, no new features). Details: [docs/study-app.md](docs/study-app.md).
@@ -121,15 +133,17 @@ Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>E
 **Weekly refresh.** One command that is cheap to repeat:
 
 ```bash
-uv run unblunder refresh
+uvx unblunder refresh
 ```
+
+Run both from the folder where you ran `start`. `start` prints them as `uv run unblunder …`, the form for a clone; outside one, use `uvx unblunder …`, or plain `unblunder …` after `pip install unblunder` or `uv tool install unblunder`.
 
 It fetches new games incrementally, Stockfish-reviews only the uncached games inside the reviewed window, recomputes the patterns and report, and publishes them to `web/dist/` if that folder exists. It analyzes rapid games unless you pass `--time-class` (`start` prints the exact command to use). It does not rebuild the study app's position deck. Flags, locking, the `insights.json` schema and failure statuses: [docs/refresh.md](docs/refresh.md).
 
 <details>
 <summary>Schedule weekly refresh on Linux or macOS</summary>
 
-Both options run every Monday at 06:00. On Linux with systemd, enable the user timer from the repo root.
+Both options run every Monday at 06:00 from a clone of the repo (see *From source* above). On Linux with systemd, enable the user timer from the repo root.
 
 ```bash
 uv sync
