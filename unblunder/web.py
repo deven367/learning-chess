@@ -127,7 +127,7 @@ def explanation(rec: dict, guided: dict | None, unguided: dict | None) -> dict |
     """Normalise a model record for the app. Guided wins; 'none' match means Stockfish-only (no prose)."""
     if guided and not guided.get("error"):
         match = guided.get("match") or "none"
-        if match == "none":
+        if match == "none" or (match == "near" and guided.get("explained_san") != rec.get("best_san")):
             return {"source": "guided", "match": "none", "samples_tried": guided.get("samples_tried")}
         secs = guided.get("sections_san") or guided.get("sections") or split_sections(guided.get("text", ""))
         out = {
@@ -169,7 +169,9 @@ def _line_fens(fen: str, sans: list[str]) -> tuple[list[str], list[str]]:
     for san in sans:
         try:
             mv = board.parse_san(san)
-        except ValueError:
+        except (TypeError, ValueError):
+            break
+        if not mv:  # python-chess also accepts null-move notation.
             break
         ucis.append(mv.uci())
         board.push(mv)
@@ -178,26 +180,37 @@ def _line_fens(fen: str, sans: list[str]) -> tuple[list[str], list[str]]:
 
 
 def clean_hints(h: dict | None) -> dict | None:
-    """A hints.jsonl row without its id, or None when absent/empty."""
+    """UI hint fields, or None when absent/empty."""
     if not h:
         return None
-    out = {k: v for k, v in h.items() if k != "id"}
+    out = {k: v for k, v in h.items() if k not in ("id", "pv_san", "best_uci", "depth")}
     return out if any(out.get(k) for k in ("nudge", "threat", "themes", "piece", "answer", "why_not", "outcome")) else None
 
 
 def position_detail(rec: dict, guided: dict | None, unguided: dict | None, hints: dict | None = None) -> dict:
     board = chess.Board(rec["fen"])
-    pv_uci, pv_fens = _line_fens(rec["fen"], rec.get("pv_san") or [])
+    if hints and "best_uci" in hints and hints["best_uci"] != rec.get("best_uci"):
+        hints = None
+    hint_pv = hints.get("pv_san") if hints else None
+    pv_uci, pv_fens = _line_fens(rec["fen"], hint_pv) if isinstance(hint_pv, list) else ([], [])
+    pv_depth = None
+    if hints and pv_uci and pv_uci[0] == rec.get("best_uci"):
+        pv_san = hint_pv[:len(pv_uci)]
+        depth = hints.get("depth")
+        pv_depth = depth if type(depth) is int else None
+    else:
+        pv_san = rec.get("pv_san") or []
+        pv_uci, pv_fens = _line_fens(rec["fen"], pv_san)
     after = board.copy(stack=False)
     after.push(chess.Move.from_uci(rec["played_uci"]))
     keep = ("id", "fen", "game_url", "date", "color", "move_number", "played_san", "played_uci", "best_san", "best_uci",
-            "pv_san", "eval_before", "eval_after", "win_prob_before", "win_prob_after", "win_prob_loss",
+            "eval_before", "eval_after", "win_prob_before", "win_prob_after", "win_prob_loss",
             "classification", "phase", "tags", "opening", "clock_seconds", "rating", "opponent_rating", "priority")
     d = {k: rec.get(k) for k in keep}
     d.update({
         "uuid": rec["id"].rsplit(":", 1)[0], "ply": int(rec["id"].rsplit(":", 1)[1]),
         "legal": {m.uci(): board.san(m) for m in board.legal_moves},
-        "pv_uci": pv_uci, "pv_fens": pv_fens, "played_fen": after.fen(),
+        "pv_san": pv_san, "pv_uci": pv_uci, "pv_fens": pv_fens, "pv_depth": pv_depth, "played_fen": after.fen(),
         "explain": explanation(rec, guided, unguided), "hints": clean_hints(hints),
     })
     return d
@@ -243,6 +256,9 @@ def game_file(g: GameRecord, ga: GameAnalysis | None, positions: dict[int, dict]
         pv=[m.pv_san[:6] if m.cls else None for m in ms],
         clock=[m.clock_before for m in ms],
     )
+    for ply, detail in positions.items():
+        if 0 <= ply < len(ms) and detail.get("pv_san"):
+            out["pv"][ply] = detail["pv_san"][:6]
     return out
 
 

@@ -292,6 +292,80 @@ def fake_hint(rec: dict, **kw) -> dict:
     return {**h, **kw}
 
 
+@pytest.fixture
+def opening_position():
+    return {"id": "opening:0", "fen": chess.STARTING_FEN, "played_uci": "d2d4", "played_san": "d4",
+            "best_uci": "e2e4", "best_san": "e4", "pv_san": ["e4", "e5"]}
+
+
+@pytest.mark.parametrize("suffix", [[], ["Bb5"], ["--"]])
+def test_position_detail_uses_legal_hint_pv(opening_position, suffix):
+    hints = fake_hint(opening_position, best_uci="e2e4", pv_san=["e4", "c5", "Nf3", *suffix], depth=18)
+
+    detail = web.position_detail(opening_position, None, None, hints)
+
+    board = chess.Board(opening_position["fen"])
+    expected_fens = []
+    for san in ("e4", "c5", "Nf3"):
+        board.push_san(san)
+        expected_fens.append(board.fen())
+    assert detail["pv_san"] == ["e4", "c5", "Nf3"]
+    assert detail["pv_uci"] == ["e2e4", "c7c5", "g1f3"]
+    assert detail["pv_fens"] == expected_fens
+    assert detail["pv_depth"] == 18
+    assert detail["hints"] == {k: v for k, v in fake_hint(opening_position).items() if k != "id"}
+
+
+@pytest.mark.parametrize(("best_uci", "pv_san", "keep_text"), [
+    ("d2d4", ["e4", "c5"], False),
+    ("e2e4", ["d4", "d5"], True),
+    ("e2e4", ["Ra3"], True),
+])
+def test_position_detail_falls_back_to_review_pv(opening_position, best_uci, pv_san, keep_text):
+    hints = fake_hint(opening_position, best_uci=best_uci, pv_san=pv_san, depth=18)
+
+    detail = web.position_detail(opening_position, None, None, hints)
+
+    board = chess.Board(opening_position["fen"])
+    expected_fens = []
+    for san in opening_position["pv_san"]:
+        board.push_san(san)
+        expected_fens.append(board.fen())
+    assert detail["pv_san"] == ["e4", "e5"]
+    assert detail["pv_uci"] == ["e2e4", "e7e5"]
+    assert detail["pv_fens"] == expected_fens
+    assert detail["pv_depth"] is None
+    assert (detail["hints"] is not None) == keep_text
+
+
+def test_game_file_uses_study_position_pv_at_its_ply(setup):
+    _, games = setup
+    game = games[0]
+    analysis = web.analyze_game(game, fake_review(game))
+    ply = next(i for i, move in enumerate(analysis.moves) if move.cls and move.pv_san)
+    move = analysis.moves[ply]
+    board = chess.Board(analysis.fens[ply])
+    pv = [move.best_san]
+    board.push_san(pv[0])
+    for _ in range(6):
+        reply = next(iter(board.legal_moves))
+        pv.append(board.san(reply))
+        board.push(reply)
+
+    detail = {"pv_san": pv}
+    plain_pv = web.game_file(game, analysis, {})["pv"]
+    result = web.game_file(game, analysis, {ply: detail, -1: detail, len(analysis.moves): detail})
+
+    assert plain_pv[ply] == move.pv_san
+    assert result["pv"] == plain_pv[:ply] + [pv[:6]] + plain_pv[ply + 1:]
+
+
+def test_explanation_suppresses_near_match_for_different_move(opening_position):
+    guided = fake_guided(opening_position, "near") | {"explained_san": "Nf3", "explained_uci": "g1f3"}
+
+    assert explanation(opening_position, guided, None) == {"source": "guided", "match": "none", "samples_tried": 4}
+
+
 def test_hints_merged_by_id(setup, tmp_path):
     tmp, games = setup
     base = _load(tmp / "plain", "index.json")["positions"]

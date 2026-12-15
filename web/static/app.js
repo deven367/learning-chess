@@ -96,16 +96,9 @@ const PROG = new Progress({
   canon: (id) => DATA.canon.get(id) ?? id, known: (id) => DATA.canon.has(id),
 });
 const canon = (id) => DATA.canon.get(id) ?? id;
-const MASTERY_HELP = `A position is mastered (retired: never scheduled again) when you press 4 · Easy · learnt, or after ` +
-  `${S.MASTERY_CLEAN_STREAK} clean solves in a row (right on the first try, no hints, graded Good) at least ` +
-  `${S.MASTERY_MIN_GAP_MS / S.HOUR} h apart. Any miss resets the streak. Un-retire it from Positions.`;
-const GRADE_HELP = {
-  1: `Again — retry now: records one Again (due again in ${S.fmtWait(S.AGAIN_WAIT_MS)}, mastery streak reset) and puts the same puzzle back on the board to try again from the start. Pressing it again just retries; nothing more is recorded.`,
-  2: "Hard: solved, but with hints or a second try.",
-  3: "Good: solved. A clean solve (first try, no hints) counts toward mastery.",
-  4: "Easy · learnt: you know this one. Retire it now; it is never scheduled again (un-retire from Positions).",
-};
-const gradeName = (g) => (g === 4 ? "Easy · learnt" : cap(S.GRADES[g - 1]));
+const MASTERY_HELP = `A position is mastered (retired: never scheduled again) when you solve it cleanly (right on the first try, ` +
+  `no hints), or press 4 · Mark learnt. A clean solve within ${S.MASTERY_MIN_GAP_MS / S.HOUR} h of a miss is only scheduled; ` +
+  `the next clean one retires it. Missing a retired position puts it back. Un-retire it from Positions.`;
 
 // ------------------------------------------------------------------ board (own SVG; piece art from python-chess)
 
@@ -382,7 +375,7 @@ function explainHtml(d) {
 // ------------------------------------------------------------------ progressive hints
 
 const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
-const HINT_DEPTH = 18; // `unblunder hints` default depth; hints.jsonl rows don't record it
+const HINT_DEPTH = 18; // fallback depth label when a legacy hint row omits `depth`
 const MAX_ATTEMPTS = 2; // first wrong move: "try again"; second wrong move reveals
 const WRONG_FLASH_MS = 600; // a wrong first try stays on the board this long before it resets to the start
 // Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
@@ -400,12 +393,14 @@ function hintLevels(h) {
 
 /**
  * Mount one study card into `slot`.
- * opts.mode: "train" (Next puzzle / Skip; opts.onGrade(result) records and advances, opts.onSkip())
- *            "single" (the #/pos view: grade once, then "Saved"; opts.onGrade returns {wait, mastered})
- * opts.onRetry(result): an explicit Again (button / key 1): the caller records it (once) and re-mounts the same position
- *   with opts.retry set: a retry banner, and (train) Next puzzle calls opts.onNext(result) - move on, nothing more recorded.
- *   opts.retry: {attempts} (tries before the retry; a grade after it counts them, so it is never a clean first try), or
- *   true. opts.saved (single): the {wait, mastered} already saved, shown after the answer instead of the grade buttons.
+ * opts.mode: "train" (Next puzzle / Skip / auto-advance) or "single" (the #/pos view: the answer is logged, then "Saved").
+ * opts.onReveal(result): the user revealed the answer; the caller logs it and returns true, or false when there was
+ *   nothing to log (answered in another tab already). Not called for a reveal that came from a deep link.
+ * opts.onRetry(), opts.onLearnt(): the buttons after the answer. The caller logs what is needed and re-mounts or moves
+ *   on; onLearnt returns true to stay here with the answer redrawn.
+ * opts.onNext(), opts.onSkip(), opts.onAuto() (train): move on. None of them logs anything.
+ * opts.retry: this mount is an immediate retry of the same puzzle: { logged } (is a miss logged for it?).
+ * opts.reveal / opts.move: deep links that open on the answer / with a move played.
  * opts.live(): false once a newer view/card has been requested; the stale mount is dropped and returns null.
  */
 async function mountStudy(slot, summary, opts = {}) {
@@ -416,8 +411,7 @@ async function mountStudy(slot, summary, opts = {}) {
   const d = g.positions?.[String(summary.ply)];
   if (!d) { root.innerHTML = `<p class="banner bad">Position ${esc(summary.id)} is missing from its game file — rebuild the bundle.</p>`; return null; }
   const train = opts.mode === "train";
-  const retry = opts.retry || null; // this mount is an immediate retry of the same puzzle (Again was pressed)
-  const before = retry && typeof retry === "object" ? retry.attempts || 1 : 1; // tries before the retry
+  const retry = opts.retry || null; // this mount is an immediate retry of the same puzzle
   root.innerHTML = `<div class="study"><div class="boardcol"><div class="bslot"></div>
       <div class="boardbar"><span class="linectl" hidden><span class="muted small">Stockfish line</span>
         <button data-a="prev" title="Previous move of Stockfish's line (←)">◀</button><button data-a="next" title="Next move of Stockfish's line (→)">▶</button></span>
@@ -425,10 +419,11 @@ async function mountStudy(slot, summary, opts = {}) {
       <div class="legend"></div></div><div class="panel"></div></div>`;
   const svg = boardEl(); $(".bslot", root).appendChild(svg);
   const board = new Board(svg, d.color);
-  // you: the final move tried; wrong: the first wrong try; committed: graded/skipped (the per-card lock)
+  // you: the final move tried; wrong: the first wrong try; committed: moved on / retried / skipped (the per-card lock)
+  // logged: after the reveal, true (logged), false (nothing to log: another tab did) or null (opened from a link)
   // step (after the reveal): -1 your move (when it is not Stockfish's), 0 before your move, k Stockfish line move k
   // flash: a wrong first try shown applied for a moment before the board resets
-  const st = { revealed: false, you: null, wrong: null, attempts: 0, ok: false, step: 0, hint: false, nh: 0, committed: false, saved: (retry && opts.saved) || null, flash: null, retryLock: false };
+  const st = { revealed: false, you: null, wrong: null, attempts: 0, ok: false, step: 0, hint: false, nh: 0, committed: false, logged: null, auto: false, flash: null };
   const levels = hintLevels(d.hints); // progressive hints available for this position (empty without work/hints.jsonl)
   const hintsUsed = () => (levels.length ? st.nh : st.hint ? 1 : 0);
   const result = () => ({ ok: st.ok, attempts: st.attempts, hints: hintsUsed() });
@@ -459,7 +454,7 @@ async function mountStudy(slot, summary, opts = {}) {
       board.setInput(null, null);
     } else if (!st.revealed) {
       board.set({ fen: d.fen, last: prevMove, hint: st.hint && d.best_uci ? d.best_uci.slice(0, 2) : null, arrows: st.wrong ? [[st.wrong, "wrong"]] : [] });
-      board.setInput(d.legal, onUserMove);
+      board.setInput(d.legal, playMove);
     } else {
       board.setInput(null, null);
       if (st.step === -1) {
@@ -486,18 +481,47 @@ async function mountStudy(slot, summary, opts = {}) {
       : st.wrong ? `<span><i style="background:#2f7ed8;opacity:.45"></i>your first try</span><span>Drag or click a piece for your second try.</span>`
       : `<span>Drag or click a piece to answer.</span>`;
   }
-  function onUserMove(uci) {
+  const fromLink = Boolean(opts.reveal || (opts.move && Object.hasOwn(d.legal, opts.move)));
+  const playMove = (uci) => onMove(uci, true);
+  function onMove(uci, user) { // user: false for the move of a deep link
     if (st.revealed || st.committed) return;
-    st.attempts++;
-    if (uci === d.best_uci) { st.you = uci; st.ok = true; reveal(); return; }
-    if (st.attempts >= MAX_ATTEMPTS) { st.you = uci; reveal(); return; }
+    if (user) st.attempts++;
+    if (uci === d.best_uci) { st.you = uci; st.ok = true; reveal(user); return; }
+    if (st.attempts >= MAX_ATTEMPTS) { st.you = uci; reveal(user); return; }
     // first miss: say so, show the try on the board for a moment, then reset it (the try stays visible faintly)
     st.wrong = uci; st.flash = uci;
     drawPanel(); drawBoard();
     setTimeout(() => { if (st.flash !== uci) return; st.flash = null; if (!st.revealed) drawBoard(); }, WRONG_FLASH_MS);
   }
   // after a move the board shows it played (your move); Show answer without one opens on the position before it
-  function reveal() { if (st.revealed) return; st.revealed = true; st.flash = null; st.step = !st.you ? 0 : onLine() ? 1 : -1; drawPanel(); drawBoard(); }
+  // user: the answer is logged right here, before it is drawn; a deep link that opens on the answer logs nothing
+  function reveal(user = true) {
+    if (st.revealed) return;
+    st.revealed = true; st.flash = null; st.step = !st.you ? 0 : onLine() ? 1 : -1;
+    const plan = S.revealPlan({ user: user && !fromLink, train, retry: !!retry, ...result() });
+    if (plan.record) st.logged = opts.onReveal(result());
+    st.auto = plan.autoAdvance && !!st.logged;
+    drawPanel(); drawBoard();
+    if (st.auto) startAuto();
+  }
+
+  // Auto-advance after a clean solve. Anything the user does while it is pending (a key, a click or tap, scrolling,
+  // leaving the window) cancels it; so does the next card or view (dispose, called by claim()).
+  let stopAuto = null;
+  function stay() {
+    if (!stopAuto) return;
+    stopAuto(); stopAuto = null; st.auto = false;
+    $(".auto", root)?.classList.add("off"); // hidden in place: a click that is still under way must not lose its button
+  }
+  function startAuto() {
+    const off = new AbortController(), on = { signal: off.signal, capture: true, passive: true };
+    const timer = setTimeout(() => { stay(); opts.onAuto(); }, S.AUTO_ADVANCE_MS);
+    stopAuto = () => { clearTimeout(timer); off.abort(); };
+    for (const type of ["keydown", "pointerdown", "wheel", "visibilitychange"]) document.addEventListener(type, stay, on);
+    // a click with no pointerdown (assistive tech). Not on the board: the move that solved it ends in a click there
+    document.addEventListener("click", (e) => { if (e.target.closest?.("button, a, summary, label, input, select")) stay(); }, on);
+    addEventListener("blur", (e) => { if (e.target === window) stay(); }, on);
+  }
   function stepTo(k) { if (!st.revealed) return; st.step = Math.max(ownStep() ? -1 : 0, Math.min(nLine, k)); drawBoard(); }
   // ◀ from your move goes to the position before it (and from there back to your move); ▶ plays Stockfish's line
   const stepPrev = () => stepTo(st.step === -1 ? 0 : st.step === 0 && ownStep() ? -1 : st.step - 1);
@@ -524,7 +548,7 @@ async function mountStudy(slot, summary, opts = {}) {
     if (!st.revealed) {
       // no eval / win chance / classification before the answer: they give it away
       const wrongNote = st.wrong ? `<div class="banner neutral">Not quite — try again.${st.wrong === d.played_uci ? ` ${esc(san(st.wrong))} is what you played in the game.` : ""} <span class="small">One more try, or show the answer.</span></div>` : "";
-      const again = retry ? `<div class="banner neutral retry-banner">↻ <b>Retry</b> — try it again from the start. <span class="small">${train ? "Again is recorded; nothing more is unless you grade it." : "Your grade is saved; this try records nothing."}</span></div>` : "";
+      const again = retry ? `<div class="banner neutral retry-banner">↻ <b>Retry</b> — try it again from the start. <span class="small">${retry.logged ? "The miss is logged; this try is practice." : "This try is practice; nothing is logged."}</span></div>` : "";
       P.innerHTML = `<div class="card"><p class="prompt">${side} to move — find the best move</p>${ctx}${masteredNote()}${again}${wrongNote}
         ${hintStrip()}</div>`;
     } else {
@@ -547,7 +571,7 @@ async function mountStudy(slot, summary, opts = {}) {
         ? `<details class="card full" ${open ? "open" : ""}><summary>Full model analysis <span class="muted">(long, may contain errors)</span></summary>${explainHtml(d)}</details>`
         : `<div class="card">${explainHtml(d)}</div>`;
       P.innerHTML = `${answerCard()}
-        <div class="card"><h3>Stockfish line <span class="muted small">(◀ ▶ under the board<span class="keyhint">, or ← →,</span> to play it)</span></h3>
+        <div class="card"><h3>Stockfish line${d.pv_depth ? ` <span class="src" title="Depth of the Stockfish run this line comes from">d${esc(d.pv_depth)}</span>` : ""} <span class="muted small">(◀ ▶ under the board<span class="keyhint">, or ← →,</span> to play it)</span></h3>
         <div class="pv">${mine}<button data-step="0">start</button>${pv}</div>
         <div class="facts"><div class="fact"><div class="l">Win chance</div><div class="v">${pct(d.win_prob_before)} → ${pct(d.win_prob_after)} <span class="small" style="color:var(--blunder)">−${Math.round(d.win_prob_loss)}</span></div></div>
         <div class="fact"><div class="l">Review eval <span title="depth-13 review; the answer card uses depth 18">(d13)</span></div><div class="v">${esc(d.eval_before)} → ${esc(d.eval_after)}</div></div>
@@ -559,8 +583,8 @@ async function mountStudy(slot, summary, opts = {}) {
   }
   function hintStrip() {
     // no Skip once a try was wrong: the card is a miss now, so the way on is Show answer (S does that too)
-    const skip = train && !st.wrong ? (retry ? `<button class="ghost skip" data-a="skip" title="Next card; Again is already recorded, nothing more is">Move on <kbd>S</kbd></button>`
-      : `<button class="ghost skip" data-a="skip" title="Next card without grading; it won't come back this session">Skip <kbd>S</kbd></button>`) : "";
+    const skip = train && !st.wrong ? (retry ? `<button class="ghost skip" data-a="skip" title="Next card; nothing more is logged">Move on <kbd>S</kbd></button>`
+      : `<button class="ghost skip" data-a="skip" title="Next card, nothing logged; it stays away for ${S.SKIP_TTL_MS / S.HOUR} h">Skip <kbd>S</kbd></button>`) : "";
     if (!levels.length) {
       return `<p class="muted small">You went wrong here in the game. Drag or click a piece to answer, or show the answer.</p>
         <div class="boardbar actbar"><button data-a="hint" ${st.hint ? "disabled" : ""}>Hint <kbd>H</kbd></button><button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div>`;
@@ -574,73 +598,50 @@ async function mountStudy(slot, summary, opts = {}) {
       <div class="boardbar actbar"><button data-a="hint" ${done ? "disabled" : ""}>${done ? "No more hints" : `Hint ${st.nh + 1}/${levels.length} · ${levels[st.nh].label.toLowerCase()}`} <kbd>H</kbd></button>
       <button class="primary" data-a="reveal">Show answer <kbd>Space</kbd></button><span class="grow"></span>${skip}</div></div>`;
   }
-  function gradeLabel(g, r, card, now) {
-    if (g === 4) return card && card.mastered ? "stays retired" : "retire ✓";
-    const p = S.previewGrade(card, g, r, now);
-    if (card && card.mastered) return g === 1 ? `un-retire · ${S.fmtWait(p.wait)}` : "stays retired";
-    return p.mastered ? "→ mastered ✓" : S.fmtWait(p.wait);
-  }
   function answerCard() {
     const h = d.hints, n = hintsUsed();
     const idea = h?.answer?.idea ? `<p class="ans-idea">${esc(cap(h.answer.idea))}</p>` : "";
-    const nums = h?.outcome ? `${esc(h.outcome)} <span class="src" title="Hint numbers come from a depth-18 Stockfish run; the review numbers lower down are depth 13">Stockfish d${HINT_DEPTH}</span>` : `${esc(d.eval_before)} <span class="src">review d13</span>`;
+    const nums = h?.outcome ? `${esc(h.outcome)} <span class="src" title="Hint numbers come from a depth-${d.pv_depth || HINT_DEPTH} Stockfish run; the review numbers lower down are depth 13">Stockfish d${esc(d.pv_depth || HINT_DEPTH)}</span>` : `${esc(d.eval_before)} <span class="src">review d13</span>`;
     let why;
     if (h?.why_not) {
       const wn = h.why_not.trim(), tok = wn.split(/\s+/)[0], rest = wn.slice(tok.length).trim();
       why = tok.replace(/[?!+#]+$/, "") === d.played_san.replace(/[?!+#]+$/, "") ? `<b>${esc(tok)}</b> ${esc(rest)}` : `<b>${esc(d.played_san)}</b> — ${esc(wn)}`;
     } else why = `<b>${esc(d.played_san)}</b> <span class="muted">${esc(d.eval_after)}, −${Math.round(d.win_prob_loss)} win%</span>`;
-    let actions = "";
-    const retryBtn = `<button class="again" data-g="1" title="${esc(GRADE_HELP[1])}"><span>1 · Again — retry now</span><small>${opts.onRetry ? "try it again · nothing recorded" : ""}</small></button>`;
-    if (st.saved) {
-      actions = `<div class="saved"><b>Saved</b> — ${st.saved.mastered ? "mastered: retired from the trainer" : `next review in ${esc(S.fmtWait(st.saved.wait))}`}.
-        <span class="small"><a href="#/positions">← Positions</a> · <a href="#/train">Trainer →</a></span></div>
-        ${opts.onRetry ? `<div class="grades retry-only">${retryBtn}</div>` : ""}`;
-    } else if (opts.onGrade) {
-      const r = result(), card = PROG.card(d.id), now = Date.now();
-      // after a retry a grade counts the tries before it too (never a clean first try): preview it the same way
-      const rg = retry ? { ...r, attempts: before + Math.max(1, r.attempts) } : r, sg = S.suggestGrade(rg);
-      const who = (retry ? "Retry: " : "") + (!st.you ? "Revealed" : st.ok ? (st.attempts > 1 ? "Solved on the 2nd try" : "Solved") : "Missed");
-      const used = n === 0 ? "without hints" : `with ${n} hint${n === 1 ? "" : "s"}`;
-      const label1 = (k) => k !== 1 || !opts.onRetry ? gradeName(k) : "Again — retry now";
-      const small1 = (k) => k !== 1 || !opts.onRetry ? gradeLabel(k, rg, card, now) : retry ? "try it again · nothing recorded" : `retry · ${card && card.mastered ? "" : "due again "}${gradeLabel(1, rg, card, now)}`;
-      const nextNote = train && retry ? `records nothing more (Again already counts) and moves on`
-        : `records <b>${gradeName(sg)}</b> (${esc(gradeLabel(sg, rg, card, now))})${train ? " and moves on" : ""}`;
-      actions = `<div class="next-row actbar"><button class="primary big" data-a="go">${train ? "Next puzzle →" : "Save"} <kbd>Enter</kbd></button>
-          <span class="small muted">${nextNote}</span></div>
-        <div class="grade-row"><div class="gr-head"><span><b>${who} ${used}</b></span>
-          <span class="muted small">${retry && train ? "or grade it yourself (records one more grade, moves on)" : `or grade it yourself${train ? " (2–4 move on)" : ""}`} <span class="info" title="${esc(MASTERY_HELP)}">ⓘ mastery</span></span></div>
-          <div class="grades">${[1, 2, 3, 4].map((k) => `<button class="${S.GRADES[k - 1]} ${k === sg && !(retry && train) ? "suggest" : ""}" data-g="${k}" title="${esc(GRADE_HELP[k])}"><span>${k} · ${label1(k)}</span><small>${esc(small1(k))}</small></button>`).join("")}</div></div>`;
-    } else if (n) actions = `<p class="muted small">${st.ok ? "Solved" : "Revealed"} with ${n} hint${n === 1 ? "" : "s"}.</p>`;
+    const card = PROG.card(d.id), line = S.logLine(result(), card, Date.now());
+    const status = retry ? `<b>Retry</b> — ${esc(line)} <span class="muted small">(${retry.logged ? "practice; the miss is logged already" : "practice; not logged"})</span>`
+      : st.logged == null ? `<b>Not logged</b> — the answer was opened from a link`
+      : st.logged === "mastered" ? `<b>Mastered</b> — retired (not logged)`
+      : st.logged === false ? `<b>Logged already</b> — answered in another tab`
+      : train ? `<b>Logged:</b> ${esc(line)}` : `<b>Saved</b> — ${esc(line)}`;
+    const unretireBtn = !train && card?.mastered ? ` <button class="mini" data-a="unretire" title="Put it back in the trainer as due now">un-retire</button>` : "";
+    const logs = !retry && st.logged && st.ok; // retrying a solved card says it was not really known: that logs a miss
+    const actions = `${train ? `<div class="next-row actbar"><button class="primary big" data-a="go">Next puzzle → <kbd>Enter</kbd></button>
+        ${st.auto ? `<span class="auto small" role="status"><span>Auto-advancing… <span class="keyhint">(press any key or click line to stay)</span></span> <button class="mini" data-a="stay">Stay</button></span>` : ""}</div>` : ""}
+      <div class="saved">${status} <span class="info small" title="${esc(MASTERY_HELP)}">ⓘ</span>${unretireBtn}
+        ${train ? "" : `<span class="small"> · <a href="#/positions">← Positions</a> · <a href="#/train">Trainer →</a></span>`}</div>
+      <div class="grades"><button class="again" data-a="retry" title="Put the same puzzle back on the board and try it again from the start"><span>1 · Retry now</span><small>${logs ? "counts it as missed" : "practice · nothing more logged"}</small></button>
+        ${card?.mastered ? "" : `<button class="easy" data-a="learnt" title="You know this one: retire it now, it is never scheduled again (un-retire from Positions)"><span>4 · Mark learnt</span><small>retire ✓</small></button>`}</div>`;
     return `<div class="card answer">${verdict()}
       <div class="ans"><span class="ans-san">${esc(d.best_san)}</span><span class="ans-nums">${nums}</span></div>${idea}
-      <p class="ans-why">Your move: ${why}</p>${st.saved ? "" : masteredNote()}${actions}</div>`;
+      <p class="ans-why">Your move: ${why}</p>${actions}</div>`;
   }
-  // grade once (the synchronous per-card lock): a second key press, a double click or a stale screen records nothing.
-  // explicit: a grade button / key 1-4 (an explicit 1 retries the same puzzle); false: Next puzzle / Enter.
-  function commit(k, explicit = true) {
-    if (!st.revealed || !opts.onGrade) return;
-    if (k === 1 && explicit && opts.onRetry) {
-      if (st.retryLock || (st.committed && !st.saved)) return; // after a save (#/pos) Again still retries
-      st.retryLock = st.committed = true;
-      if (opts.onRetry({ grade: 1, ...result() }) === false) st.retryLock = st.committed = false;
-      return;
-    }
-    if (st.committed) return;
+  // each of these leaves the card (the synchronous per-card lock): a second key press or a double click does nothing
+  function once(fn) {
+    if (!fn || st.committed) return;
     st.committed = true;
-    if (train && retry && !explicit) { if (opts.onNext(result()) === false) st.committed = false; return; } // Again already counts
-    const out = opts.onGrade({ grade: k, ...result() });
-    if (out === false) { st.committed = false; return; }
-    if (!train) { st.saved = out; drawPanel(); }
+    if (fn() === true) { st.committed = false; drawPanel(); drawBoard(); }
   }
+  const next = () => { if (train && st.revealed) once(opts.onNext); };
+  const retryNow = () => { if (st.revealed) once(opts.onRetry); };
+  const learnt = () => { if (st.revealed && !PROG.card(d.id)?.mastered) once(opts.onLearnt); };
   function skip() {
-    if (!train || st.revealed || st.committed || !opts.onSkip) return;
-    if (st.wrong) { reveal(); return; } // a wrong try cannot be skipped away: show the answer (and grade it)
-    st.committed = true;
-    if ((retry ? opts.onNext(null) : opts.onSkip()) === false) st.committed = false; // a retry moves on, nothing recorded
+    if (!train || st.revealed) return;
+    if (st.wrong) reveal(); // a wrong try cannot be skipped away: show the answer (a logged miss)
+    else once(retry ? opts.onNext : opts.onSkip); // a retry just moves on
   }
   function unretire() {
-    PROG.record({ id: d.id, kind: "unretire" });
-    drawPanel();
+    PROG.record({ id: canon(d.id), kind: "unretire" });
+    drawPanel(); drawBoard();
   }
   root.addEventListener("toggle", (e) => { if (e.target.matches("details.full")) store.set(FULL_KEY, e.target.open); }, true);
   root.addEventListener("click", (e) => {
@@ -648,21 +649,22 @@ async function mountStudy(slot, summary, opts = {}) {
     if (b.dataset.a === "copy-pgn") { if (st.revealed) copyStudyPgn(b, d); return; }
     b.blur(); // so Enter / Space go to the shortcuts, not back to this button
     if (b.dataset.step != null) stepTo(+b.dataset.step);
-    else if (b.dataset.g) commit(+b.dataset.g);
-    else ({ prev: stepPrev, next: stepNext, flip: () => board.flip(), reveal, hint: nextHint,
-            go: () => commit(S.suggestGrade(result()), false), skip, unretire }[b.dataset.a] || (() => {}))();
+    else ({ prev: stepPrev, next: stepNext, flip: () => board.flip(), reveal: () => reveal(), hint: nextHint,
+            go: next, stay, retry: retryNow, learnt, skip, unretire }[b.dataset.a] || (() => {}))();
   });
   drawPanel(); drawBoard();
-  if (opts.move && Object.hasOwn(d.legal, opts.move)) onUserMove(opts.move); // deep link: #/pos/<id>?move=e2e4
-  else if (opts.reveal) reveal();
+  if (opts.move && Object.hasOwn(d.legal, opts.move)) onMove(opts.move, false); // deep link: #/pos/<id>?move=e2e4
+  else if (opts.reveal) reveal(false); // deep link: ?reveal=1
   return {
-    id: d.id, retry: !!retry,
+    id: d.id,
+    dispose: stay, // a newer card or view took over
     pristine: () => !st.revealed && !st.attempts && !hintsUsed() && !st.committed,
     key(e) {
       const k = e.key;
       if (k === " ") { e.preventDefault(); reveal(); }
-      else if (k === "Enter" || k === "n" || k === "N") { if (st.revealed) { e.preventDefault(); commit(S.suggestGrade(result()), false); } }
-      else if (/^[1-4]$/.test(k)) commit(+k);
+      else if (k === "Enter" || k === "n" || k === "N") { if (train && st.revealed) { e.preventDefault(); next(); } }
+      else if (k === "1") retryNow();
+      else if (k === "4") learnt();
       else if (k === "s" || k === "S") skip();
       else if (k === "ArrowRight") stepNext();
       else if (k === "ArrowLeft") stepPrev();
@@ -737,9 +739,10 @@ function scrollToCard(root) {
 // ------------------------------------------------------------------ views
 
 // current: { key(e) } of the active view. gen: bumped by every route and every trainer card; an async load that
-// finishes after a newer one started is dropped instead of overwriting `current` or the page.
-let current = null, gen = 0, onProgress = null;
-const claim = () => { current = null; return ++gen; };
+// finishes after a newer one started is dropped instead of overwriting `current` or the page. onResume: the tab is
+// visible again.
+let current = null, gen = 0, onProgress = null, onResume = null;
+const claim = () => { current?.dispose?.(); current = null; return ++gen; };
 const isLive = (t) => t === gen;
 const studyCounts = (positions) => S.counts(positions, PROG.cards, Date.now());
 const when = (ts) => new Date(ts).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
@@ -805,8 +808,8 @@ function viewDashboard(root) {
 // ------------------------------------------------------------------ trainer: sessions of 10
 
 const SESSION_KEY = "cl.session";
-const isSession = (x) => !!x && x.v === 1 && typeof x.sig === "string" && Array.isArray(x.queue) && x.queue.every((id) => typeof id === "string") &&
-  Number.isInteger(x.i) && x.i >= 0 && !!x.results && typeof x.results === "object" && ["requeued", "skipped", "elsewhere"].every((k) => Array.isArray(x[k]));
+const SKIPS_KEY = "cl.skips"; // {canonical id: when it was skipped}: kept out of new sessions for a day
+const skips = () => S.activeSkips(store.get(SKIPS_KEY, {}), Date.now());
 
 async function viewTrain(root, q) {
   const all = DATA.uniq; // duplicate boards are one card
@@ -820,7 +823,9 @@ async function viewTrain(root, q) {
   const relabel = foldFilters(root, () => nActive(f) + (incl() ? 1 : 0));
   const sig = () => JSON.stringify([...FILTERS.map(([k]) => f[k] || ""), incl()]);
   const list = () => applyFilters(all, f);
-  const build = (exclude = [], first = null) => S.buildSession({ positions: list(), cards: PROG.cards, now: Date.now(), includeMastered: incl(), exclude, sig: sig(), first });
+  const pool = (exclude) => ({ positions: list(), cards: PROG.cards, now: Date.now(), includeMastered: incl(), exclude });
+  const skipped = () => Object.keys(skips()).map(canon);
+  const build = () => S.buildSession({ ...pool(skipped()), sig: sig() });
   let ctl = null, savedRaw = null;
   const save = () => {
     const raw = JSON.stringify(sess);
@@ -834,15 +839,16 @@ async function viewTrain(root, q) {
     if (raw == null || raw === savedRaw) return;
     let disk;
     try { disk = JSON.parse(raw); } catch { return; }
-    if (isSession(disk) && disk.sig === sess.sig) { sess = disk; savedRaw = raw; }
+    if (S.isSession(disk) && disk.sig === sess.sig) { sess = disk; savedRaw = raw; }
   };
 
   let sess = store.get(SESSION_KEY, null);
-  if (!isSession(sess) || sess.sig !== sig() || (sess.done && Date.now() - (sess.finishedAt || 0) > S.SUMMARY_TTL_MS)) sess = build();
+  if (!S.isSession(sess) || sess.sig !== sig() || S.sessionExpired(sess, Date.now())) sess = build();
+  S.resumeSession(sess); // answered before a reload or a look at another view: go on with the next card
   if (deep) { // show the linked card now, once, as this session's next card
     sess.queue = sess.queue.filter((x, j) => j < sess.i || x !== deep);
     sess.queue.splice(sess.i, 0, deep);
-    Object.assign(sess, { pinned: deep, done: false, finishedAt: null });
+    Object.assign(sess, { pinned: deep, done: false, finishedAt: null, updated: Date.now() });
   }
   save();
 
@@ -861,12 +867,12 @@ async function viewTrain(root, q) {
     const { at, of } = S.sessionProgress(sess);
     const seg = sess.queue.map((id, j) => {
       const r = sess.results[id];
-      const cls = j === sess.i ? "cur" : j < sess.i ? (sess.elsewhere.includes(id) && !r ? "else" : r ? (j === sess.queue.lastIndexOf(id) ? r.last : r.first) : "") : "";
+      const cls = j === sess.i ? "cur" : j < sess.i ? (r ? r.last : sess.elsewhere.includes(id) ? "else" : "") : "";
       return `<i class="${cls}"></i>`;
     }).join("");
-    const again = S.retrying(sess) ? ` <span class="retry-tag" title="Again was pressed: the same puzzle, from the start">· ↻ retry</span>` : "";
+    const again = S.retrying(sess) ? ` <span class="retry-tag" title="The same puzzle, from the start">· ↻ retry</span>` : "";
     bar.innerHTML = `<span class="sess-n">${sess.retry ? "Retry · " : ""}Card <b>${at}</b> / ${of}${again}</span><span class="segs">${seg}</span>` +
-      `<span class="muted small keyhint">Enter / N: next puzzle after answering · 1: again, retry now · S: skip · ? keys</span>`;
+      `<span class="muted small keyhint">Enter / N: next puzzle after answering · 1: retry now · S: skip · ? keys</span>`;
   };
 
   async function show() {
@@ -876,40 +882,50 @@ async function viewTrain(root, q) {
     if (!id) { summary(); return; }
     const pos = DATA.byId.get(id);
     if (!pos) { sess.i++; save(); return show(); } // a card from an older bundle
-    let mounted;
+    let mounted, stale = false;
+    // run when the game file is there, right before the card is drawn: progress synced in meanwhile may have settled it
+    const live = () => {
+      if (!isLive(t)) return false;
+      fresh();
+      stale = S.peekCurrent(sess, PROG.cards, { includeMastered: incl() }) !== id;
+      return !stale;
+    };
+    const ctx = () => ({ now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
+    // every action: take over a newer session from another tab, act (the step returns a falsy value when this card is
+    // not current any more, and nothing is logged then), and show whatever is current now
+    const step = (act) => () => { fresh(); const out = act(); if (out?.event) PROG.record(out.event); save(); show(); };
+    const advance = () => S.commitAdvance(sess, id, { now: Date.now() });
+    let token = null; // the logged answer a pending auto-advance belongs to
     try {
-      const rt = S.retrying(sess, id); // Again was pressed on this card (also after a reload): resume the retry
+      const rt = S.retrying(sess, id); // "Retry now" was pressed on this card (also after a reload): resume the retry
       mounted = await mountStudy($(".slot", root), pos, {
-        mode: "train", live: () => isLive(t), reveal: revealFirst && !rt, retry: rt ? { attempts: rt.attempts } : null,
-        onGrade: (r) => {
+        mode: "train", live, reveal: revealFirst && !rt, retry: rt ? { logged: rt.logged } : null,
+        onReveal: (r) => {
           fresh();
-          const out = S.commitGrade(sess, id, r, { now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
-          if (!out) { show(); return; } // graded or skipped already (another tab): record nothing, show the current card
-          if (sess.pinned === id) sess.pinned = null;
-          PROG.record(out.event); save(); show();
-          return { wait: out.card.due - out.event.ts, mastered: out.mastered };
+          const out = S.commitReveal(sess, id, r, ctx());
+          if (!out) return false; // answered already (another tab)
+          if (out.event) PROG.record(out.event); // the event first, then the session that says it is answered
+          save();
+          token = { created: sess.created, i: sess.i, id, eid: sess.answered.eid };
+          return true;
         },
-        onSkip: () => {
+        onNext: step(advance),
+        onAuto: () => {
           fresh();
-          if (!S.commitSkip(sess, id)) { show(); return; }
-          if (sess.pinned === id) sess.pinned = null;
+          if (!isLive(t) || !token || !S.canAutoAdvance(sess, token)) return; // stale: never skip another card
+          advance(); save(); show();
+        },
+        onRetry: step(() => S.commitRetry(sess, id, ctx())),
+        onLearnt: () => {
+          fresh();
+          const out = S.commitLearnt(sess, id, ctx());
+          if (out?.event) PROG.record(out.event);
+          else if (!PROG.card(id)?.mastered) PROG.record({ id, kind: "learnt" });
           save(); show();
         },
-        // Again: one Again event per card visit, then the same card again from the start (the session does not advance)
-        onRetry: (r) => {
-          fresh();
-          const out = S.commitRetry(sess, id, r, { now: Date.now(), dev: PROG.dev, eid: S.randomId(16), card: PROG.card(id) });
-          if (!out) { show(); return; } // moved on already (another tab): show the current card
-          if (out.event) PROG.record(out.event);
-          save(); show();
-        },
-        onNext: (r) => { // leave a retried card: the Again already counts, nothing more is recorded
-          fresh();
-          if (!S.commitPass(sess, id, r)) { show(); return; }
-          if (sess.pinned === id) sess.pinned = null;
-          save(); show();
-        },
+        onSkip: step(() => skipCard(id)),
       });
+      if (stale && isLive(t)) { show(); return; }
     } catch (err) { // e.g. its game file failed to load: say so, with a way on, instead of a stuck screen
       console.error(err);
       if (isLive(t)) loadFailed(id, err);
@@ -928,20 +944,25 @@ async function viewTrain(root, q) {
       else if (e.key === "n" || e.key === "N") passFailed(id);
     } };
   }
-  function passFailed(id) { // move on without grading (counted as skipped)
-    fresh();
-    if (S.commitSkip(sess, id) && sess.pinned === id) sess.pinned = null;
-    save(); show();
+  function skipCard(id) {
+    const now = Date.now(), ok = S.commitSkip(sess, id, { now });
+    if (ok) store.set(SKIPS_KEY, { ...skips(), [id]: now });
+    return ok;
   }
+  const passFailed = (id) => { fresh(); S.commitSkip(sess, id, { now: Date.now() }); save(); show(); }; // move on, no 24 h skip saved
 
   function summary() {
     const slot = $(".slot", root), n = list().length, c = studyCounts(list());
-    const left = c.due + c.fresh + (incl() ? c.mastered : 0);
+    const left = S.available(pool(skipped())), held = S.available(pool([])) - left; // held: only a skip keeps them out
+    const clearSkips = `<button data-a="clear-skips">Clear skips (${held})</button>`;
     const next = c.nextDue ? `Next review due ${esc(when(c.nextDue))}.` : "";
-    const sm = S.sessionSummary(sess);
+    const sm = S.sessionSummary(sess, PROG.cards);
     let html;
     if (!n) {
       html = `<div class="card"><h2>No positions match these filters</h2><p class="muted">Change or <button class="mini" data-clear>clear</button> the filters above.</p></div>`;
+    } else if (!sess.queue.length && held) {
+      html = `<div class="card"><h2>All matching puzzles skipped — clear skips to review them</h2>
+        <p class="muted">A skipped puzzle stays away for ${S.SKIP_TTL_MS / S.HOUR} h. ${next}</p><div class="boardbar">${clearSkips}</div></div>`;
     } else if (!sess.queue.length) {
       html = `<div class="card"><h2>All caught up 🎉</h2><p class="muted">Nothing due and nothing new in this filter (${c.mastered} of ${n} mastered). ${next}</p>
         ${c.mastered && !incl() ? `<p class="small muted">Tick “include mastered” above to practise retired positions anyway.</p>` : ""}</div>`;
@@ -950,11 +971,11 @@ async function viewTrain(root, q) {
       html = `<div class="card summary"><h2>${sess.retry ? "Retry" : "Session"} complete</h2>
         <div class="stats">${stat(sm.clean, "first-try solves", "clean")}${stat(sm.hints, "solved with hints / 2nd try", "hints")}${stat(sm.missed, "missed", "missed")}
           ${stat(sm.skipped, "skipped", "skipped")}${stat(sm.mastered, "newly mastered", "mastered")}</div>
-        ${sm.retriedNow ? `<p class="small muted retried-note">${sm.retriedNow} missed card${sm.retriedNow === 1 ? " was" : "s were"} retried on the spot (Again); ${sm.retriedNow === 1 ? "it is" : "they are"} in Retry misses.</p>` : ""}
-        ${sm.elsewhere ? `<p class="small muted">${sm.elsewhere} card${sm.elsewhere === 1 ? " was" : "s were"} reviewed or retired on another device and dropped from this session.</p>` : ""}
+        ${sm.retriedNow ? `<p class="small muted retried-note">${sm.retriedNow} missed card${sm.retriedNow === 1 ? " was" : "s were"} retried on the spot.</p>` : ""}
+        ${sm.elsewhere ? `<p class="small muted">${sm.elsewhere} card${sm.elsewhere === 1 ? " was" : "s were"} reviewed or retired elsewhere and dropped from this session.</p>` : ""}
         <div class="boardbar">${left ? `<button class="primary big" data-a="next10">Next ${Math.min(S.SESSION_SIZE, left)} → <kbd>Enter</kbd></button>` : ""}
-          ${sm.misses ? `<button data-a="retry">Retry misses (${sm.misses}) <kbd>R</kbd></button>` : ""}</div>
-        <p class="muted small">${left ? `Left in this filter: ${c.due} due · ${c.fresh} new.` : `All caught up 🎉 — nothing due or new in this filter. ${next}`} ${c.mastered} mastered.</p></div>`;
+          ${sm.misses ? `<button data-a="retry-misses">Retry misses (${sm.misses}) <kbd>R</kbd></button>` : ""}${held ? clearSkips : ""}</div>
+        <p class="muted small">${left ? `Left in this filter: ${c.due} due · ${c.fresh} new${held ? ` (${held} skipped)` : ""}.` : held ? `Only skipped puzzles are left in this filter. ${next}` : `All caught up 🎉 — nothing due or new in this filter. ${next}`} ${c.mastered} mastered.</p></div>`;
     }
     slot.innerHTML = html;
     current = { key(e) {
@@ -962,8 +983,8 @@ async function viewTrain(root, q) {
       else if ((e.key === "r" || e.key === "R") && sm.misses) retry();
     } };
   }
-  const nextSession = () => { sess = build(S.carryOver(sess)); save(); show(); };
-  const retry = () => { sess = S.retrySession(sess, Date.now()); save(); show(); };
+  const nextSession = () => { sess = build(); save(); show(); };
+  const retry = () => { sess = S.retrySession(sess, Date.now(), PROG.cards); save(); show(); };
   const restart = () => { sess = build(); save(); drawFilters(); show(); };
 
   root.addEventListener("change", (e) => {
@@ -976,17 +997,23 @@ async function viewTrain(root, q) {
     const b = e.target.closest("button"); if (!b) return;
     if (b.matches("[data-clear]")) { for (const k of FILTERS.map(([k]) => k)) f[k] = ""; saveFilters("train", f); restart(); }
     else if (b.dataset.a === "next10") nextSession();
-    else if (b.dataset.a === "retry") retry();
+    else if (b.dataset.a === "retry-misses") retry();
+    else if (b.dataset.a === "clear-skips") { store.set(SKIPS_KEY, {}); nextSession(); }
     else if (b.dataset.a === "load-retry") show();
     else if (b.dataset.a === "load-next") passFailed(sess.queue[sess.i]);
   });
   onProgress = (why) => {
     drawHeader();
     if (why !== "remote") return;
-    if (!ctl) { if (sess.done || !sess.queue.length) summary(); return; }
-    // the card on screen was retired / reviewed on another device and is untouched here: move on
-    const probe = structuredClone(sess);
-    if (ctl.pristine() && S.sessionCurrent(probe, PROG.cards, { includeMastered: incl() }) !== ctl.id) show();
+    if (!ctl) { if (!sess.queue.length) nextSession(); else if (sess.done) summary(); return; }
+    if (!ctl.pristine()) return;
+    fresh(); // the card on screen is untouched here: was it retired / reviewed elsewhere? then move on
+    if (S.answered(sess, ctl.id)) return; // another tab in this browser still owns this card's answer screen
+    if (S.peekCurrent(sess, PROG.cards, { includeMastered: incl() }) !== ctl.id) show();
+  };
+  onResume = () => { // the tab was left open on an untouched card (or a summary) for long: start afresh
+    fresh();
+    if ((!ctl || ctl.pristine()) && S.sessionExpired(sess, Date.now())) nextSession();
   };
   drawFilters();
   await show();
@@ -997,22 +1024,27 @@ async function viewPosition(root, id, q, t) {
   if (!s) { root.innerHTML = `<p class="banner bad">Unknown position ${esc(id)}.</p>`; return; }
   const dup = canon(id) !== id ? ` · <span class="muted">same board as <a href="#/pos/${encodeURIComponent(canon(id))}">another position</a>; they share one card</span>` : "";
   root.innerHTML = `<p class="small"><a href="#/positions">← Positions</a> · <a href="#/train">Trainer →</a>${dup}</p><div class="slot"></div>`;
-  let saved = null; // {wait, mastered} once the one grade of this visit is saved
-  const rec = (r) => {
-    const before = PROG.card(id), ev = PROG.record({ id: canon(id), kind: "grade", grade: r.grade, attempts: r.attempts, hints: r.hints, ok: r.ok });
-    const after = PROG.card(id);
-    return { wait: after.due - ev.ts, mastered: after.mastered && !(before && before.mastered) };
-  };
-  // retry: Again was pressed - save it (only if nothing was saved yet) and put the position back for another try
+  const key = canon(id);
+  let logged = null; // {ok, attempts, hints, grade} logged for this visit: once, at the first reveal
+  const log = (r, grade) => { PROG.record({ id: key, kind: "grade", ...r, grade }); logged = { ...r, grade }; };
   const mount = async (retry) => {
     const ctl = await mountStudy($(".slot", root), s, {
-      mode: "single", live: () => isLive(t), reveal: !retry && q.get("reveal") === "1", move: retry ? null : q.get("move"), retry, saved,
-      onGrade: (r) => { if (saved) return false; saved = rec(r); return saved; },
-      onRetry: (r) => { if (!saved) saved = rec(r); mount(true); },
+      mode: "single", live: () => isLive(t), reveal: !retry && q.get("reveal") === "1", move: retry ? null : q.get("move"), retry,
+      onReveal: (r) => {
+        if (retry) return false;
+        if (r.attempts === 0 && PROG.card(key)?.mastered) return "mastered"; // looking up a mastered card keeps it retired
+        log(r, S.suggestGrade(r));
+        return true;
+      },
+      onRetry: () => { // a miss is logged already; retrying a solved card logs one Again
+        if (logged && logged.grade !== 1) log(logged, 1);
+        mount({ logged: !!logged });
+      },
+      onLearnt: () => { PROG.record({ id: key, kind: "learnt" }); return true; },
     });
     if (isLive(t) && ctl) current = ctl;
   };
-  await mount(false);
+  await mount(null);
 }
 
 function viewPositions(root, q) {
@@ -1201,7 +1233,7 @@ async function route() {
   const parts = path.split("/").filter(Boolean), q = new URLSearchParams(qs || "");
   const root = $("#app"), fresh = root.cloneNode(false);
   root.replaceWith(fresh); // drop old listeners
-  const t = claim(); onProgress = null; tip.hide();
+  const t = claim(); onProgress = onResume = null; tip.hide();
   const name = parts[0] || "dashboard";
   $$(".topbar nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === (name === "pos" ? "positions" : name === "game" ? "games" : name)));
   try {
@@ -1287,7 +1319,9 @@ async function boot() {
   const resync = () => { if (!document.hidden) PROG.sync(); };
   addEventListener("focus", resync);
   addEventListener("online", resync);
-  document.addEventListener("visibilitychange", () => (document.hidden ? PROG.status.pending && PROG.sync() : resync()));
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (PROG.status.pending) PROG.sync(); } else { onResume?.(); resync(); }
+  });
   setInterval(resync, 60e3);
   addEventListener("hashchange", route);
   // turning a phone sideways mid-card: bring the board (sized to the height) into view
