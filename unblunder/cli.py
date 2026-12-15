@@ -62,27 +62,36 @@ def cmd_review(args):
 
 def cmd_extract(args):
     _, games = _games(args)
-    analyses = _analyses(games, Path(args.work))
+    work = Path(args.work)
+    analyses = _analyses(games, work)
     crit = critical_positions(analyses)[: args.max]
-    write_jsonl(crit, Path(args.work) / "critical_positions.jsonl")
+    write_jsonl(crit, work / "critical_positions.jsonl")
     out = Path(args.out)
     write_puzzles(crit, out / "puzzles.pgn", out / "puzzles.csv")
+    if not crit:
+        (work / "hints.jsonl").unlink(missing_ok=True)
     print(f"extract: {len(crit)} critical positions from {len(analyses)} reviewed games -> "
           f"{args.work}/critical_positions.jsonl, {out}/puzzles.pgn, {out}/puzzles.csv")
 
 
 def cmd_hints(args):
     """Progressive hints (nudge / threat / themes / piece / idea) for the critical positions, from Stockfish."""
+    work = Path(args.work)
+    source = work / "critical_positions.jsonl"
+    if not source.exists():
+        sys.exit(f"hints: {source} is missing. Run `unblunder extract` first.")
+    records = read_jsonl(source)
+    out = work / "hints.jsonl"
+    if not records:
+        out.unlink(missing_ok=True)
+        print("hints: no puzzles or hints generated because there are no extracted critical positions")
+        return
+
     from .hints import generate_hints
 
-    work = Path(args.work)
-    records = read_jsonl(work / "critical_positions.jsonl")
-    if not records:
-        sys.exit(f"hints: {work}/critical_positions.jsonl is missing or empty; run `unblunder extract` first")
     t0 = time.perf_counter()
     guided = Path(args.guided) if args.guided else None
     unguided = Path(args.unguided) if args.unguided else None
-    out = work / "hints.jsonl"
     hs = generate_hints(records, out, args.hints_depth, args.workers, getattr(args, "engine", None),
                         work / "hints_cache", guided, unguided)
     print(f"hints: {len(hs)}/{len(records)} positions at depth {args.hints_depth} -> {out} in {time.perf_counter() - t0:.1f}s")
