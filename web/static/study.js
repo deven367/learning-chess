@@ -2,6 +2,75 @@
    (build, interleave, dedupe, re-queue), grade suggestion and the conflict-free merge used by sync.
    No DOM, no storage, no network: app.js and progress.js call into it, and web/tests/*.test.mjs test it under Node. */
 
+// ------------------------------------------------------------------ study presentation and export
+
+const TIME_CLASSES = new Set(["rapid", "blitz", "bullet", "classical", "daily"]);
+
+export function ratingLabel(timeClass, prefix = "current") {
+  return [prefix, TIME_CLASSES.has(timeClass) ? timeClass : "", "rating"].filter(Boolean).join(" ");
+}
+
+export function parseGameUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed : null;
+  } catch { return null; }
+}
+
+export function siteLabel(url) {
+  const host = parseGameUrl(url)?.hostname.replace(/\.$/, "") ?? "";
+  if (host === "lichess.org" || host.endsWith(".lichess.org")) return "Lichess";
+  if (host === "chess.com" || host.endsWith(".chess.com")) return "Chess.com";
+  return "Original game";
+}
+
+export function lichessAnalysisUrl(fen, color) {
+  const side = color === "white" || color === "black" ? color : fen.split(" ")[1] === "b" ? "black" : "white";
+  return `https://lichess.org/analysis/${fen.replace(/ /g, "_")}?color=${side}`;
+}
+
+export const chesscomAnalysisUrl = (fen) => `https://www.chess.com/analysis?fen=${encodeURIComponent(fen)}`;
+
+const movePrefix = (number, black) => `${number}${black ? "..." : "."}`;
+export function fenMoveLabel(fen, san = "") {
+  const [, turn, , , , number] = fen.split(" ");
+  return [movePrefix(number, turn === "b"), san].filter(Boolean).join(" ");
+}
+
+const pgnComment = (text) => `{${text.replaceAll("{", "(").replaceAll("}", ")").replace(/\s+/g, " ").trim()}}`;
+
+export function buildStudyPgn({ fen, pv_san, best_san, played_san, hints, eval_before, win_prob_loss, classification }) {
+  const [, turn, , , , number] = fen.split(" ");
+  const engineLine = pv_san?.length ? pv_san : best_san ? [best_san] : [];
+  const line = engineLine.length ? engineLine : played_san ? [played_san] : [];
+  const idea = hints?.answer?.idea?.trim();
+  const note = idea ? `Study this line: ${idea}`
+    : eval_before != null ? `Stockfish evaluation: ${eval_before}` : "Study this position.";
+  const moves = [pgnComment(note)];
+  const loss = Number.isFinite(win_prob_loss) ? Math.round(win_prob_loss) : 0;
+  const playedNote = pgnComment(loss > 0 ? `played in game, -${loss} points of win chance` : "played in game");
+  const annotation = { blunder: "??", mistake: "?", inaccuracy: "?!" };
+  const sideLine = played_san && played_san !== line[0];
+  for (const [i, san] of line.entries()) {
+    const ply = i + (turn === "b" ? 1 : 0);
+    const black = ply % 2 === 1;
+    // Repeat Black's move number when a variation/comment intervenes after White's move.
+    if (!black || i === 0 || (i === 1 && played_san)) moves.push(movePrefix(Number(number) + Math.floor(ply / 2), black));
+    moves.push(san);
+    if (i === 0 && played_san) {
+      moves.push(sideLine
+        ? `(${fenMoveLabel(fen, played_san)}${Object.hasOwn(annotation, classification) ? annotation[classification] : ""} ${playedNote})`
+        : playedNote);
+    }
+  }
+  return [
+    '[Event "Unblunder study"]', '[Site "?"]', '[Date "????.??.??"]', '[Round "?"]',
+    '[White "?"]', '[Black "?"]', '[Result "*"]', '[SetUp "1"]', `[FEN "${fen}"]`, "",
+    [...moves, "*"].join(" "), "",
+  ].join("\n");
+}
+
 // ------------------------------------------------------------------ tunables (change the rules here)
 
 export const DAY = 86400e3;

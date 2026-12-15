@@ -240,7 +240,7 @@ def cmd_web(args):
         hints = Path(args.hints) if args.hints else None
         try:
             st = build_bundle(user, games, Path(args.work), out, guided, unguided, args.max, args.workers,
-                              hints_path=hints, data_dir=Path(args.data))
+                              hints_path=hints, time_class=args.time_class, data_dir=Path(args.data))
         except BundleDestinationError as e:
             raise SystemExit(f"web build: {e}") from None
         print(f"web build: {out}/ ({st['reviewed']} reviewed games, {st['positions']} positions: "

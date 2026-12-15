@@ -254,7 +254,11 @@ def _rating_series(games: list[GameRecord]) -> list[list]:
 
 
 def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis], positions: list[dict],
-                sources: dict) -> dict:
+                sources: dict, time_class: str | None = None) -> dict:
+    if time_class is None and games:
+        candidate = games[0].time_class
+        if candidate in {"rapid", "blitz", "bullet", "classical", "daily"} and all(g.time_class == candidate for g in games):
+            time_class = candidate
     by_uuid = {ga.game.uuid: ga for ga in analyses}
     openings = {c: opening_stats(games, by_uuid, c) for c in ("white", "black")}
     phases = [dict(zip(("phase", "moves", "inaccuracy", "mistake", "blunder", "avg_drop"), r)) for r in phase_stats(analyses)]
@@ -272,7 +276,7 @@ def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis]
     return {
         "meta": {
             "user": user, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            "games": len(games), "reviewed": len(analyses), "positions": len(positions),
+            "games": len(games), "reviewed": len(analyses), "positions": len(positions), "time_class": time_class,
             "rating": last.rating if last else None, "rating_date": last.date if last else None,
             "peak": peak.rating if peak else None, "peak_date": peak.date if peak else None, "target": report.goal(last.rating if last else None),
             "player_moves": len(pm), "per100": {k: round(100 * cls[k] / len(pm), 2) if pm else 0
@@ -397,7 +401,8 @@ def _publish_bundle(stage: Path, out: Path, data_dir: Path | None) -> None:
 
 def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guided_path: Path | None = None,
                  unguided_path: Path | None = None, max_positions: int = 300, workers: int | None = None,
-                 log=print, hints_path: Path | None = None, *, data_dir: Path | None = None) -> dict:
+                 log=print, hints_path: Path | None = None, time_class: str | None = None,
+                 *, data_dir: Path | None = None) -> dict:
     t0 = time.perf_counter()
     work, out = Path(work), Path(out).resolve()
     _check_bundle_destination(out, data_dir)
@@ -428,7 +433,7 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
             for name in STATIC_FILES:
                 shutil.copy2(STATIC / name, stage / name)
 
-        sizes = {"index.json": _write(data / "index.json", build_index(user, games, analyses, details, sources)),
+        sizes = {"index.json": _write(data / "index.json", build_index(user, games, analyses, details, sources, time_class)),
                  "pieces.json": _write(data / "pieces.json", pieces())}
         listing, game_bytes = [], 0
         for uuid in sorted(set(ga_by) | (set(by_game) & set(g_by)), key=lambda u: -g_by[u].end_time):

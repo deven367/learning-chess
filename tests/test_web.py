@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import chess
@@ -78,6 +79,7 @@ def test_bundle_without_queen(setup):
     idx = _load(out, "index.json")
     assert set(idx) >= {"meta", "rating", "top5", "phases", "openings", "time", "conversion", "tactics", "endings", "positions"}
     assert idx["meta"]["user"] == USER and idx["meta"]["reviewed"] == 18
+    assert idx["meta"]["time_class"] == "rapid"
     assert [p["phase"] for p in idx["phases"]] == ["opening", "middlegame", "endgame"]
     assert idx["top5"] and all({"title", "points", "evidence", "advice"} <= set(f) for f in idx["top5"])
     assert idx["rating"] == sorted(idx["rating"])
@@ -90,6 +92,7 @@ def test_bundle_without_queen(setup):
     assert len(listing) == 18 and listing[0]["date"] >= listing[-1]["date"]
     for row in listing:
         g = _load(out, f"games/{row['uuid']}.json")
+        assert g["url"].startswith("https://www.chess.com/")
         n = len(g["san"])
         assert len(g["fens"]) == len(g["wp"]) == len(g["ev"]) == n + 1 and len(g["cls"]) == n
         assert row["positions"] == len(g["positions"])
@@ -206,6 +209,29 @@ def test_failed_rebuild_keeps_previous_bundle(setup, tmp_path, monkeypatch, fail
         build_bundle(USER, games[1:2], tmp / "work", out, workers=1)
 
     assert _snapshot(tmp_path) == before
+
+
+def test_bundle_infers_lichess_blitz(setup, tmp_path):
+    tmp, games = setup
+    game = replace(games[0], time_class="blitz", url="https://lichess.org/Ab12Cd34")
+    build_bundle(USER, [game], tmp / "work", tmp_path, workers=1)
+    assert _load(tmp_path, "index.json")["meta"]["time_class"] == "blitz"
+    assert _load(tmp_path, f"games/{game.uuid}.json")["url"] == game.url
+
+
+def test_bundle_leaves_mixed_classes_neutral(setup, tmp_path):
+    tmp, games = setup
+    mixed = [games[0], replace(games[1], time_class="blitz")]
+    build_bundle(USER, mixed, tmp / "work", tmp_path, workers=1)
+    assert _load(tmp_path, "index.json")["meta"]["time_class"] is None
+
+
+def test_cli_web_build_preserves_all_selection(setup, tmp_path):
+    tmp, _ = setup
+    main(["web", "build", "--data", str(FIXTURES), "--work", str(tmp / "work"), "--out", str(tmp_path),
+          "--workers", "1", "--time-class", "all", "--last", "1"])
+    meta = _load(tmp_path, "index.json")["meta"]
+    assert meta["games"] == 1 and meta["time_class"] == "all"
 
 
 def test_guided_preferred_over_unguided(setup, tmp_path):
