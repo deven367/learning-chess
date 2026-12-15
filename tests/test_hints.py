@@ -40,7 +40,8 @@ def check_limits(h: dict) -> None:
     }
     for k, v in fields.items():
         assert H.words(v) <= LIMITS[k], (k, v)
-    assert set(h) == {"id", "threat", "themes", "piece", "answer", "why_not", "outcome", "nudge", "source"}
+    assert set(h) == {"id", "threat", "themes", "piece", "answer", "why_not", "outcome", "nudge", "source",
+                      "best_uci", "pv_san", "depth"}
     assert set(h["threat"]) == {"san", "text"} and set(h["answer"]) == {"san", "idea"}
     assert 1 <= len(h["themes"]) <= 3
     assert h["source"]["idea"] in ("llm", "rules")
@@ -105,6 +106,20 @@ def test_back_rank_mate_threat(engine):
     assert h["why_not"] == "Ra7? allows …Rd1# mate"
 
 
+def test_build_hint_includes_legal_depth_18_pv(engine):
+    fen = "3r2k1/5ppp/8/8/8/R7/5PPP/6K1 w - - 0 1"
+    r = rec(fen, "h2h3", "a3a7")
+    facts = H.position_facts(engine, r, 18, None)
+
+    hint = H.build_hint(r, facts)
+
+    board = chess.Board(fen)
+    moves = [board.push_san(san).uci() for san in hint["pv_san"]]
+    assert hint["depth"] == 18
+    assert moves == facts["best"]["pv"]
+    assert moves[0] == hint["best_uci"] == r["best_uci"]
+
+
 def test_null_move_threat_wins_a_piece(engine):
     fen = "4k3/pp6/8/1p6/2B5/8/PP6/4K3 w - - 0 1"  # ...bxc4 is threatened
     board = chess.Board(fen)
@@ -139,6 +154,7 @@ def test_why_not_on_hung_piece():
     }
     h = H.build_hint(r, facts)
     check_limits(h)
+    assert h["depth"] is None  # Older cached results may omit depth.
     assert h["why_not"] == "Qd4? …exd4! wins your queen"
     assert h["outcome"] == "mate in 3" and h["themes"][0] == "Mate in 3"
     assert h["answer"] == {"san": "Qd7+", "idea": "forces mate in 3 after …Kf8 Kf2"}

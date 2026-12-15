@@ -1,5 +1,5 @@
-// Pressing Again retries the SAME puzzle at once: one Again event per card visit, no in-session re-queue, summary
-// counts it as missed (retried), and a solve on the retry never earns mastery credit. Run: node --test web/tests/
+// Retry now puts the SAME puzzle back at once: the miss is logged once per card visit, the retry itself logs nothing
+// and never earns mastery, and the summary still counts the card as missed. Run: node --test web/tests/
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../static/study.js";
@@ -10,140 +10,119 @@ const eid = () => `r${String(++seq).padStart(6, "0")}`;
 function positions(n = 12) {
   return Array.from({ length: n }, (_, k) => ({ id: `g${k}:0`, uuid: `g${k}`, priority: 100 - k, fen: `8/8/8/8/8/8/${k}/K7 w - - 0 1` }));
 }
-const ctx = (cards, id, now = T0) => ({ now, dev: "d", eid: eid(), card: cards.get(id) });
 const roundTrip = (x) => JSON.parse(JSON.stringify(x));
-const MISS = { ok: false, attempts: 2, hints: 0 }, CLEAN = { ok: true, attempts: 1, hints: 0 };
+const MISS = { ok: false, attempts: 2, hints: 0 }, CLEAN = { ok: true, attempts: 1, hints: 0 }, SECOND = { ok: true, attempts: 2, hints: 0 };
 
-function fresh(n = 12) {
-  const cards = new Map(), sess = S.buildSession({ positions: positions(n), cards, now: T0 });
-  return { cards, sess };
+// a session plus the log it produced; every act stores its event the way the app does
+function start(n = 12) {
+  const cards = new Map(), log = [], sess = S.buildSession({ positions: positions(n), cards, now: T0 });
+  const t = { cards, log, sess, now: T0, id: () => S.sessionCurrent(t.sess, cards, { now: t.now }) };
+  const ctx = (id) => ({ now: (t.now += 1000), dev: "d", eid: eid(), card: cards.get(id) });
+  const store = (id, out) => { if (out?.event) { log.push(out.event); cards.set(id, out.card); } return out; };
+  t.reveal = (r, id = t.id()) => store(id, S.commitReveal(t.sess, id, r, ctx(id)));
+  t.retry = (id = t.sess.queue[t.sess.i]) => store(id, S.commitRetry(t.sess, id, ctx(id)));
+  t.next = (id = t.sess.queue[t.sess.i]) => S.commitAdvance(t.sess, id, { now: t.now });
+  return t;
 }
 
-test("Again (retry): one Again event, the same card stays current, counter unchanged", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  const before = S.sessionProgress(sess);
-  const out = S.commitRetry(sess, id, MISS, ctx(cards, id));
-  assert.ok(out && out.event);
-  assert.equal(out.event.grade, 1);
-  assert.equal(out.event.kind, "grade");
-  cards.set(id, out.card);
-  assert.equal(out.card.due, T0 + S.AGAIN_WAIT_MS); // due again in 10 min
-  assert.equal(out.card.streak, 0);
-  assert.equal(S.sessionCurrent(sess, cards, { now: T0 + 1 }), id); // not advanced, not "reviewed elsewhere"
-  assert.deepEqual(S.sessionProgress(sess), before);
-  assert.ok(S.retrying(sess, id));
+test("Retry now after a miss: no extra event, the same card stays current, counter unchanged", () => {
+  const t = start(), id = t.id(), before = S.sessionProgress(t.sess);
+  t.reveal(MISS);
+  const out = t.retry();
+  assert.equal(out.event, null);
+  assert.deepEqual(t.log.map((e) => e.grade), [1]);
+  assert.equal(t.cards.get(id).due, t.log[0].ts + S.AGAIN_WAIT_MS);
+  assert.equal(t.id(), id); // not advanced, although the card is scheduled for tomorrow
+  assert.deepEqual(S.sessionProgress(t.sess), before);
+  assert.ok(S.retrying(t.sess, id).logged);
+  assert.equal(S.answered(t.sess), null);
 });
 
-test("Again again during the retry: no second event (one per card visit); a stale id records nothing", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  const a = S.commitRetry(sess, id, MISS, ctx(cards, id));
-  cards.set(id, a.card);
-  const b = S.commitRetry(sess, id, MISS, ctx(cards, id, T0 + 1000));
-  assert.ok(b);
-  assert.equal(b.event, null);
-  assert.equal(S.sessionCurrent(sess, cards, { now: T0 }), id);
-  assert.equal(S.commitRetry(sess, "nope", MISS, ctx(cards, "nope")), null);
-  assert.equal(S.commitPass(sess, "nope", CLEAN), false);
-});
-
-test("retry survives a reload (localStorage round trip) without another event", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  cards.set(id, S.commitRetry(sess, id, MISS, ctx(cards, id)).card);
-  const back = roundTrip(sess);
-  assert.equal(S.sessionCurrent(back, cards, { now: T0 + 5000 }), id);
-  assert.ok(S.retrying(back, id));
-  assert.equal(S.commitRetry(back, id, MISS, ctx(cards, id)).event, null);
-});
-
-test("Next after a retry: advances to a different card with no event; the card is never re-queued", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  const len = sess.queue.length;
-  cards.set(id, S.commitRetry(sess, id, MISS, ctx(cards, id)).card);
-  assert.ok(S.commitPass(sess, id, CLEAN));
-  assert.equal(S.retrying(sess, id), null);
-  const next = S.sessionCurrent(sess, cards, { now: T0 });
-  assert.notEqual(next, id);
-  assert.equal(sess.queue.length, len); // no re-queue
-  assert.equal(sess.queue.filter((x) => x === id).length, 1);
-  assert.equal(S.commitPass(sess, next, CLEAN), false); // not retrying the new card: Next must grade as usual
-  // play the rest; the retried card does not come back
-  const shown = [];
-  for (let g = 0; g < 50; g++) {
-    const cur = S.sessionCurrent(sess, cards, { now: T0 });
-    if (!cur) break;
-    shown.push(cur);
-    cards.set(cur, S.commitGrade(sess, cur, { grade: 3, ...CLEAN }, ctx(cards, cur)).card);
+test("Retry now after a solve: exactly one Again is added, and a card that solve had retired is back", () => {
+  for (const r of [CLEAN, SECOND]) {
+    const t = start(), id = t.id();
+    t.reveal(r);
+    assert.equal(t.cards.get(id).mastered, r === CLEAN);
+    assert.equal(t.retry().event.grade, 1);
+    assert.equal(S.eventError(t.log[1], { now: t.now }), null);
+    assert.deepEqual(t.log.map((e) => [e.kind, e.grade]), [["grade", r === CLEAN ? 3 : 2], ["grade", 1]]);
+    assert.ok(!t.cards.get(id).mastered);
+    assert.equal(t.cards.get(id).lastMiss, t.log[1].ts);
+    assert.equal(t.id(), id);
+    t.next(); t.sess.i = t.sess.queue.length;
+    assert.equal(t.id(), null);
+    const sm = S.sessionSummary(t.sess, t.cards);
+    assert.deepEqual([sm.missed, sm.clean, sm.mastered, sm.retriedNow, sm.misses], [1, 0, 0, 1, 1]);
   }
-  assert.ok(!shown.includes(id));
 });
 
-test("explicit upgrade after a retry: one more event, never clean (no mastery credit), no re-queue", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  cards.set(id, S.commitRetry(sess, id, MISS, ctx(cards, id)).card);
-  const len = sess.queue.length;
-  const out = S.commitGrade(sess, id, { grade: 3, ...CLEAN }, ctx(cards, id, T0 + 60e3));
-  assert.ok(out && out.event);
-  assert.ok(out.event.attempts >= 2);
-  assert.equal(S.isClean(out.event), false);
-  assert.equal(out.card.streak, 0);
-  assert.equal(out.mastered, false);
-  assert.equal(sess.queue.length, len);
-  assert.notEqual(S.sessionCurrent(sess, cards, { now: T0 }), id);
+test("revealing on the retry, and retrying again, log nothing; a stale id does nothing", () => {
+  const t = start(), id = t.id();
+  t.reveal(MISS); t.retry();
+  for (const r of [CLEAN, MISS, SECOND]) {
+    const out = t.reveal(r);
+    assert.ok(out); assert.equal(out.event, null); assert.equal(out.mastered, false);
+    assert.equal(t.sess.results[id].last, S.outcomeOf(r));
+    assert.equal(t.retry().event, null);
+  }
+  assert.equal(t.log.length, 1);
+  assert.equal(t.id(), id);
+  assert.equal(t.retry("nope"), null);
+  assert.equal(t.next("nope"), false);
 });
 
-test("a clean retry solve does not count toward mastery: replay of the whole log keeps the streak at 0", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  const log = [];
-  // earlier clean review a day before: streak 1
-  const prior = S.makeEvent({ id, kind: "grade", grade: 3, attempts: 1, hints: 0, ok: true, ts: T0 - S.DAY, dev: "d", eid: eid() });
-  log.push(prior); cards.set(id, S.applyEvent(undefined, prior));
-  assert.equal(cards.get(id).streak, 1);
-  const a = S.commitRetry(sess, id, MISS, ctx(cards, id)); log.push(a.event); cards.set(id, a.card);
-  assert.equal(a.card.streak, 0); // the Again resets it
-  assert.ok(S.commitPass(sess, id, CLEAN)); // clean solve on the retry, then Next: nothing recorded
-  const replayed = S.replay(log).cards.get(id);
-  assert.equal(replayed.streak, 0);
-  assert.equal(replayed.mastered, false);
-  assert.equal(log.length, 2);
+test("a retry survives a reload; once it is answered, a reload moves on", () => {
+  const t = start(), id = t.id();
+  t.reveal(MISS); t.retry();
+  t.sess = roundTrip(t.sess);
+  assert.equal(t.id(), id);
+  assert.ok(S.retrying(t.sess, id));
+  t.reveal(CLEAN);
+  t.sess = roundTrip(t.sess);
+  assert.notEqual(t.id(), id);
+  assert.equal(S.retrying(t.sess), null);
+  assert.equal(t.log.length, 1);
 });
 
-test("summary: a retried card counts as missed (retriedNow), and Retry misses includes it", () => {
-  const { cards, sess } = fresh(3);
-  const [a, b, c] = sess.queue;
-  cards.set(a, S.commitRetry(sess, a, MISS, ctx(cards, a)).card);
-  S.commitPass(sess, a, CLEAN);
-  cards.set(b, S.commitGrade(sess, b, { grade: 3, ...CLEAN }, ctx(cards, b)).card);
-  cards.set(c, S.commitRetry(sess, c, { ok: true, attempts: 1, hints: 0 }, ctx(cards, c)).card); // solved, still pressed Again
-  S.commitPass(sess, c, null);
-  assert.equal(S.sessionCurrent(sess, cards, { now: T0 }), null);
-  const sm = S.sessionSummary(sess);
-  assert.equal(sm.missed, 2);
-  assert.equal(sm.clean, 1);
-  assert.equal(sm.retriedNow, 2);
-  assert.equal(sm.misses, 2);
-  assert.deepEqual(S.retrySession(sess, T0).queue.sort(), [a, c].sort());
+test("Next after a retry moves on with no event, and the card does not come back", () => {
+  for (const answered of [true, false]) { // also "Move on" before answering the retry
+    const t = start(), id = t.id(), len = t.sess.queue.length;
+    t.reveal(MISS); t.retry();
+    if (answered) t.reveal(CLEAN);
+    assert.ok(t.next());
+    assert.equal(t.sess.results[id].last, answered ? "clean" : "missed");
+    const shown = [];
+    for (let cur = t.id(); cur; cur = t.id()) { shown.push(cur); t.reveal(CLEAN); t.next(); }
+    assert.equal(shown.length, len - 1);
+    assert.ok(!shown.includes(id));
+    assert.equal(t.sess.queue.length, len);
+    assert.equal(t.log.filter((e) => e.id === id).length, 1);
+  }
 });
 
-test("Next puzzle that records Again (not a retry) still re-queues as before", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  S.commitGrade(sess, id, { grade: 1, ...MISS }, ctx(cards, id));
-  assert.equal(sess.queue.lastIndexOf(id), 1 + S.AGAIN_REQUEUE_GAP); // sess.i is 1 after the grade
-  assert.deepEqual(sess.requeued, [id]);
+test("a clean retry solve does not retire the card: replaying the log leaves it scheduled", () => {
+  const t = start(), id = t.id();
+  t.reveal(MISS); t.retry(); t.reveal(CLEAN); t.next();
+  const c = S.replay(t.log).cards.get(id);
+  assert.equal(c.mastered, false);
+  assert.equal(c.due, t.log[0].ts + S.AGAIN_WAIT_MS);
 });
 
-test("skip or a moved-on session clears the retry", () => {
-  const { cards, sess } = fresh();
-  const id = S.sessionCurrent(sess, cards, { now: T0 });
-  cards.set(id, S.commitRetry(sess, id, MISS, ctx(cards, id)).card);
-  assert.ok(S.commitSkip(sess, id));
-  assert.equal(sess.retrying, null);
-  const next = S.sessionCurrent(sess, cards, { now: T0 });
-  assert.equal(S.retrying(sess, next), null);
+test("summary: a retried card counts as missed; Retry misses has it only if the retry was missed too", () => {
+  const t = start(3), [a, b, c] = t.sess.queue;
+  t.reveal(MISS, a); t.retry(); t.reveal(CLEAN, a); t.next();
+  t.reveal(CLEAN, b); t.next();
+  t.reveal(MISS, c); t.retry(); t.reveal(MISS, c); t.next();
+  assert.equal(t.id(), null);
+  const sm = S.sessionSummary(t.sess, t.cards);
+  assert.deepEqual([sm.missed, sm.clean, sm.retriedNow, sm.misses], [2, 1, 2, 1]);
+  assert.deepEqual(S.retrySession(t.sess, t.now, t.cards).queue, [c]);
+});
+
+test("moving on clears the retry", () => {
+  const t = start(), id = t.id();
+  t.reveal(MISS); t.retry();
+  assert.ok(S.commitSkip(t.sess, id, { now: t.now }));
+  assert.equal(t.sess.retrying, null);
+  assert.equal(S.retrying(t.sess, t.id()), null);
 });

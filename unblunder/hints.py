@@ -862,6 +862,7 @@ def build_hint(rec: dict, facts: dict, llm: tuple[str | None, str | None] = (Non
     board = chess.Board(rec["fen"])
     me = board.turn
     best_res = facts.get("best") or {}
+    depth = best_res.get("depth")
     best_mv = chess.Move.from_uci(rec["best_uci"]) if rec.get("best_uci") else None
     pv = to_moves(board, best_res.get("pv") or [])
     if best_mv and (not pv or pv[0] != best_mv):
@@ -898,6 +899,9 @@ def build_hint(rec: dict, facts: dict, llm: tuple[str | None, str | None] = (Non
         "outcome": clip(describe_outcome(best_cp, net, own_promos[0] if own_promos else None), MAX_WORDS["outcome"]),
         "nudge": clip(nudge(board, themes, threat, best_mv), MAX_WORDS["nudge"]) if best_mv else None,
         "source": {"idea": src, "llm_match": llm_match},
+        "best_uci": best_mv.uci() if best_mv else None,
+        "pv_san": sans(board, pv),
+        "depth": depth if type(depth) is int else None,
     }
 
 
@@ -911,7 +915,7 @@ def _key(kind: str, fen: str, move: str | None, depth: int) -> str:
 def analyse(engine: chess.engine.SimpleEngine, board: chess.Board, depth: int, root: chess.Move | None = None) -> dict:
     if board.is_game_over():
         return {"cp": None, "mate": 0, "pv": []} if board.is_checkmate() else {"cp": 0, "mate": None, "pv": []}
-    info = engine.analyse(board, chess.engine.Limit(depth=depth), root_moves=[root] if root else None)
+    info = engine.analyse(board, chess.engine.Limit(depth=depth), root_moves=[root] if root else None, game=object())
     sc = info["score"].relative
     return {"cp": sc.score(), "mate": sc.mate(), "pv": [m.uci() for m in info.get("pv", [])[:16]], "depth": info.get("depth")}
 
