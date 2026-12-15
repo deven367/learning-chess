@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from chess_learning import web
-from chess_learning.cli import main
-from chess_learning.web import MAX_BODY, ProgressStore, make_server
+from unblunder import web
+from unblunder.cli import main
+from unblunder.web import MAX_BODY, ProgressStore, make_server
 
 IDS = ["d6ce2fa3-e505-11f1-86f3-b0464e01000f:92", "0e96e2a4-23dd-11f1-9341-525d3d01000f:77", "abc:3"]
 T0 = 1_796_000_000_000

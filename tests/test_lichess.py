@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from chess_learning import patterns as P
-from chess_learning import refresh as rf
-from chess_learning import report
-from chess_learning.cli import main
-from chess_learning.engine import find_stockfish
-from chess_learning.games import DRAW_CODES, GameRecord, load_games
+from unblunder import patterns as P
+from unblunder import refresh as rf
+from unblunder import report
+from unblunder.cli import main
+from unblunder.engine import find_stockfish
+from unblunder.games import DRAW_CODES, GameRecord, load_games
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -204,7 +204,7 @@ def test_start_runs_everything_and_refresh_stays_inside_the_reviewed_window(tmp_
     assert fetched == [("martin9987", "chesscom")]
     assert "analysing your rapid games (18 of 20)" in printed  # the most-played time class, picked without a flag
     assert "start: done" in printed and f"report      {out}/report.html" in printed
-    assert "uv run chess-learning refresh\n" in printed.replace("   (fetches and reviews only new games)", "")
+    assert "uv run unblunder refresh\n" in printed.replace("   (fetches and reviews only new games)", "")
     assert len(list((work / "review").glob("*.json"))) == 3
     assert (out / "report.html").exists() and (out / "patterns.md").exists() and (work / "critical_positions.jsonl").exists()
     assert not (work / "hints.jsonl").exists()

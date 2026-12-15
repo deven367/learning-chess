@@ -1,6 +1,6 @@
 [project]
-name = "chess-learning"
-version = "0.1.0"
+name = "unblunder"
+version = "0.2.0"
 description = "Find recurring tactical mistakes in Chess.com and Lichess games with Stockfish"
 readme = "README.md"
 license = "MIT"
@@ -10,13 +10,13 @@ keywords = ["chess", "stockfish", "lichess", "chess-com", "chess-training"]
 dependencies = ["chess>=1.11"]
 
 [project.urls]
-Homepage = "https://stilltrying.io/learning-chess/"
-Repository = "https://github.com/deven367/learning-chess"
-Issues = "https://github.com/deven367/learning-chess/issues"
-Documentation = "https://github.com/deven367/learning-chess/tree/main/docs"
+Homepage = "https://stilltrying.io/unblunder/"
+Repository = "https://github.com/deven367/unblunder"
+Issues = "https://github.com/deven367/unblunder/issues"
+Documentation = "https://github.com/deven367/unblunder/tree/main/docs"
 
 [project.scripts]
-chess-learning = "chess_learning.cli:main"
+unblunder = "unblunder.cli:main"
 
 [dependency-groups]
 dev = [
@@ -27,8 +27,25 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/unblunder",
+    "/reports/template.html",
+    "/scripts",
+    "/web/static",
+    "/README.md",
+    "/LICENSE",
+]
+
 [tool.hatch.build.targets.wheel]
-packages = ["chess_learning"]
+packages = ["unblunder"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"reports/template.html" = "unblunder/_bundled/reports/template.html"
+"scripts/fetch_chesscom_games.py" = "unblunder/_bundled/scripts/fetch_chesscom_games.py"
+"scripts/fetch_lichess_games.py" = "unblunder/_bundled/scripts/fetch_lichess_games.py"
+"scripts/get_stockfish.sh" = "unblunder/_bundled/scripts/get_stockfish.sh"
+"web/static" = "unblunder/_bundled/web/static"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

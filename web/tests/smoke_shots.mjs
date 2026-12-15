@@ -1,6 +1,6 @@
 // Real-browser smoke test of the trainer + cross-device sync (not part of `node --test`).
 // Drives headless Chromium over the DevTools protocol with Node's built-in WebSocket; no dependencies.
-//   uv run chess-learning web serve --no-build --port 8791 --strict-port --progress web/tests/tmp_progress.json &
+//   uv run unblunder web serve --no-build --port 8791 --strict-port --progress web/tests/tmp_progress.json &
 //   node web/tests/smoke_shots.mjs http://127.0.0.1:8791/ web/tests/shots
 // Exits non-zero if a checked behaviour is wrong (see check()).
 import { spawn } from "node:child_process";

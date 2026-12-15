@@ -1,11 +1,11 @@
 # Recurring patterns
 
-`chess-learning patterns` finds the tactical motifs you keep missing or allowing, what they cost, whether that is improving, and what to practise. chess.com players get a chess.com puzzle theme where one exists and a lichess theme otherwise; lichess players (games fetched with `scripts/fetch_lichess_games.py`) get the lichess theme only.
+`unblunder patterns` finds the tactical motifs you keep missing or allowing, what they cost, whether that is improving, and what to practise. chess.com players get a chess.com puzzle theme where one exists and a lichess theme otherwise; lichess players (games fetched with `scripts/fetch_lichess_games.py`) get the lichess theme only.
 
 ```bash
-uv run chess-learning patterns                     # all reviewed rapid games -> work/patterns.json, reports/out/patterns.md
-uv run chess-learning patterns --min-class inaccuracy --since 2026-01-01 --min-occ 8 --min-games 6
-uv run chess-learning report                       # report.md/html gain a "Recurring patterns" section when work/patterns.json exists
+uv run unblunder patterns                     # all reviewed rapid games -> work/patterns.json, reports/out/patterns.md
+uv run unblunder patterns --min-class inaccuracy --since 2026-01-01 --min-occ 8 --min-games 6
+uv run unblunder report                       # report.md/html gain a "Recurring patterns" section when work/patterns.json exists
 ```
 
 ## What is labelled
@@ -16,7 +16,7 @@ For every move of yours that Stockfish classed a mistake or worse (`--min-class`
 - **allowed**: the opponent's refutation of your move uses it, plus *hung a piece*, *walked into mate* and *missed opponent's threat*;
 - **context**: time trouble, hasty, phase, blown win (≥80% → ≤50%), endgame type.
 
-Motifs: fork, pin, skewer, discovered attack/check, double check, remove the defender, deflection, attraction, overloaded piece, trapped piece, promotion, back-rank mate, mate in 1/2/3+, free (hanging) piece, missed recapture, capture up, zwischenzug, defensive resource. Each is one documented rule; the full rules are in the docstring of [`chess_learning/patterns.py`](../chess_learning/patterns.py).
+Motifs: fork, pin, skewer, discovered attack/check, double check, remove the defender, deflection, attraction, overloaded piece, trapped piece, promotion, back-rank mate, mate in 1/2/3+, free (hanging) piece, missed recapture, capture up, zwischenzug, defensive resource. Each is one documented rule; the full rules are in the docstring of [`unblunder/patterns.py`](../unblunder/patterns.py).
 
 Precision comes first: a motif counts only when the line pays off (≥2 pawns or mate) and its own follow-through happens (the forked piece really falls, and so on). Anything else is "unclassified" rather than guessed: on the real data, 44% of errors get a tactical label and 56% stay unclassified.
 

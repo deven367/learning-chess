@@ -1,4 +1,4 @@
-"""`chess-learning refresh` on the fixture archives: outputs, idempotence, lock, fetch failure, markdown -> html."""
+"""`unblunder refresh` on the fixture archives: outputs, idempotence, lock, fetch failure, markdown -> html."""
 
 import fcntl
 import json
@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from chess_learning import refresh as rf
-from chess_learning.cli import main
-from chess_learning.engine import find_stockfish
+from unblunder import refresh as rf
+from unblunder.cli import main
+from unblunder.engine import find_stockfish
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
 REPO = Path(__file__).resolve().parents[1]
@@ -173,7 +173,7 @@ def test_markdown_rejects_non_http_links():
 
 
 def test_insights_top_has_a_ready_to_display_practice_string():
-    from chess_learning import patterns as P
+    from unblunder import patterns as P
 
     def entry(key, name):
         pr = P.practice_block(P.PRACTICE[key], "habit")

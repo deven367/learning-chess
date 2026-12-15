@@ -3,9 +3,9 @@
 A local web app to see and study your analysed games: a trainer with spaced repetition, a dashboard, a positions list and a game viewer. Stockfish picks the move; the LLM only explains it. The app works and is kept as it is; the repo's focus is the [recurring patterns](patterns.md) and the [weekly refresh](refresh.md).
 
 ```bash
-uv run chess-learning web serve          # builds web/dist, then serves http://127.0.0.1:8765/
-uv run chess-learning web build          # just export the bundle (static files, open with any web server)
-uv run chess-learning hints              # (re)generate the progressive hints: work/hints.jsonl (Stockfish d18, ~minutes)
+uv run unblunder web serve          # builds web/dist, then serves http://127.0.0.1:8765/
+uv run unblunder web build          # just export the bundle (static files, open with any web server)
+uv run unblunder hints              # (re)generate the progressive hints: work/hints.jsonl (Stockfish d18, ~minutes)
 ```
 
 ## Screens
@@ -83,9 +83,9 @@ Open the same URL in your phone's browser (e.g. over Tailscale; the server has n
 
 ## Data sources
 
-- **Hints** come from `work/hints.jsonl`. `chess-learning hints` reads `work/critical_positions.jsonl`, runs Stockfish at `--depth 18` with `--workers N`, caches in `work/hints_cache/`, and takes its one-line ideas from the guided/unguided LLM files when present, else from rules. `web build` merges them by id (ids with no matching position are ignored) and prints how many positions have hints. Without the file the app still works: the Hint key just highlights the piece to move and the answer card shows Stockfish's move and eval.
+- **Hints** come from `work/hints.jsonl`. `unblunder hints` reads `work/critical_positions.jsonl`, runs Stockfish at `--depth 18` with `--workers N`, caches in `work/hints_cache/`, and takes its one-line ideas from the guided/unguided LLM files when present, else from rules. `web build` merges them by id (ids with no matching position are ignored) and prints how many positions have hints. Without the file the app still works: the Hint key just highlights the piece to move and the answer card shows Stockfish's move and eval.
 - **Explanations** come from `work/queen_guided.jsonl` when it exists. There the LLM explains Stockfish's move ("Why Stockfish's move works"), and a `none` match shows Stockfish only. Otherwise they come from `work/queen_outputs.jsonl`, labelled "model's own pick, may disagree", with a check of whether it matches Stockfish. With neither file the app is Stockfish-only. The model's own evaluation sentence is shown greyed out next to Stockfish's number, because it is often wrong. The files come from the optional GPU runs in [`queen/README.md`](../queen/README.md).
-- **Build.** It needs the review cache in `work/review/` (`chess-learning review`). It takes about 10 s for 2,500 games and writes about 25 MB, mostly per-game files that load only when opened. The first page load is about 200 KB. The app needs no Node (only its tests use it) and no CDN; it is plain HTML/CSS/JS. Piece artwork comes from python-chess (`chess.svg`, Colin M.L. Burnett's set) at build time.
+- **Build.** It needs the review cache in `work/review/` (`unblunder review`). It takes about 10 s for 2,500 games and writes about 25 MB, mostly per-game files that load only when opened. The first page load is about 200 KB. The app needs no Node (only its tests use it) and no CDN; it is plain HTML/CSS/JS. Piece artwork comes from python-chess (`chess.svg`, Colin M.L. Burnett's set) at build time.
 
 ## Serve flags
 

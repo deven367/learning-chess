@@ -1,4 +1,4 @@
-"""`chess-learning start | review | extract | patterns | hints | report | all | refresh | web`."""
+"""`unblunder start | review | extract | patterns | hints | report | all | refresh | web`."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from .analysis import analyze_game
 from .engine import Settings, find_stockfish, load_review, review_games
 from .extract import critical_positions, read_jsonl, write_jsonl, write_puzzles
 from .games import detect_user, load_games
-from . import report
+from . import asset_path, report
 from .report import build_markdown, render_html
 
-REPO_TEMPLATE = Path(__file__).resolve().parents[1] / "reports" / "template.html"
+REPO_TEMPLATE = asset_path("reports", "template.html")
 
 
 def _games(args):
@@ -69,7 +69,7 @@ def cmd_hints(args):
     work = Path(args.work)
     records = read_jsonl(work / "critical_positions.jsonl")
     if not records:
-        sys.exit(f"hints: {work}/critical_positions.jsonl is missing or empty; run `chess-learning extract` first")
+        sys.exit(f"hints: {work}/critical_positions.jsonl is missing or empty; run `unblunder extract` first")
     t0 = time.perf_counter()
     guided = Path(args.guided) if args.guided else None
     unguided = Path(args.unguided) if args.unguided else None
@@ -147,14 +147,15 @@ def cmd_start(args):
     try:
         find_stockfish(args.engine)
     except SystemExit:
-        print("start: no Stockfish found; downloading one into bin/", flush=True)
+        bin_path = Path("bin/stockfish").resolve()
+        print(f"start: no Stockfish found; downloading one into {bin_path.parent}/", flush=True)
         if subprocess.run(
             ["bash", str(SCRIPTS / "get_stockfish.sh")],
-            env={**os.environ, "PYTHON": sys.executable},
+            env={**os.environ, "PYTHON": sys.executable, "STOCKFISH_BIN": str(bin_path)},
         ).returncode != 0:
             sys.exit("start: could not download Stockfish for this system. Install it (`brew install stockfish`, "
                      "`sudo apt install stockfish`) or pass --engine PATH, then run this again.")
-        args.engine = str(SCRIPTS.parent / "bin" / "stockfish")
+        args.engine = str(bin_path)
 
     print(f"start: fetching {user}'s games from {site_name}", flush=True)
     ok, msg = fetch_games(user, data, site=args.site)
@@ -181,8 +182,8 @@ def cmd_start(args):
     print(f"start: done in {time.perf_counter() - t0:.0f}s. {user} on {site_name}, {tc} games")
     print(f"  report      {args.out}/report.html")
     print(f"  patterns    {args.out}/patterns.md")
-    print(f"  study app   uv run chess-learning web serve{flag}")
-    print(f"  later       uv run chess-learning refresh{flag}   (fetches and reviews only new games)")
+    print(f"  study app   uv run unblunder web serve{flag}")
+    print(f"  later       uv run unblunder refresh{flag}   (fetches and reviews only new games)")
 
 
 def cmd_refresh(args):
@@ -215,7 +216,7 @@ def cmd_web(args):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="chess-learning", description=__doc__)
+    p = argparse.ArgumentParser(prog="unblunder", description=__doc__)
     p.add_argument("--goal", type=int, help="rating goal shown in the report and study app (default: the next round "
                    "hundred at least 150 above your current rating); goes before the subcommand")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -298,7 +299,7 @@ def main(argv=None):
     web_common.add_argument("--out", default="web/dist", help="bundle output dir")
     web_common.add_argument("--guided", default="work/queen_guided.jsonl",
                             help="LLM explanations of Stockfish's move (preferred when present)")
-    web_common.add_argument("--hints", default="work/hints.jsonl", help="progressive hints (chess-learning hints); optional")
+    web_common.add_argument("--hints", default="work/hints.jsonl", help="progressive hints (unblunder hints); optional")
     web_common.add_argument("--queen", default="work/queen_outputs.jsonl", help="unguided LLM output (fallback)")
     web_common.add_argument("--max", type=int, default=300, help="positions when critical_positions.jsonl is missing")
     web_common.add_argument("--workers", type=int, help="analysis processes (default: all CPUs)")

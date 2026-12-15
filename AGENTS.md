@@ -4,16 +4,16 @@ Guide for coding agents working in this repo. People should start with [README.m
 
 ## What this is
 
-`chess-learning` turns a player's chess.com or lichess games into a Stockfish-backed improvement plan: a report, the tactical patterns they keep missing or allowing (each with a puzzle theme to practise and one habit), puzzles from their own games, and a local study app.
+`unblunder` turns a player's chess.com or lichess games into a Stockfish-backed improvement plan: a report, the tactical patterns they keep missing or allowing (each with a puzzle theme to practise and one habit), puzzles from their own games, and a local study app.
 
 ## Setting it up for a person
 
 When someone asks you to set this up or to analyse their games, follow [SKILL.md](SKILL.md). In short:
 
 1. You need their username and the site (chess.com or lichess). Ask only for what they have not told you; never guess.
-2. With Git and `uv` installed, run `uv sync`, then `uv run chess-learning start <username>` (add `--site lichess` for lichess). If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`. The command fetches the games, picks their most-played time class, reviews the 500 most recent games and writes the report. Let it finish. The review cache makes later runs cheap.
+2. With Git and `uv` installed, run `uv sync`, then `uv run unblunder start <username>` (add `--site lichess` for lichess). If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`. The command fetches the games, picks their most-played time class, reviews the 500 most recent games and writes the report. Let it finish. The review cache makes later runs cheap.
 3. Tell them their top three patterns from `reports/out/patterns.md`, point them at `reports/out/report.html`, and offer the `study app` command that `start` prints.
-4. Later updates: the `later` command that `start` prints (`uv run chess-learning refresh`).
+4. Later updates: the `later` command that `start` prints (`uv run unblunder refresh`).
 
 ## Rules
 
@@ -30,14 +30,14 @@ When someone asks you to set this up or to analyse their games, follow [SKILL.md
 ## Map
 
 ```text
-chess_learning/cli.py        subcommands: start, review, extract, patterns, hints, report, all, refresh, web
-chess_learning/games.py      loads data/<user>/archives/YYYY-MM.json into GameRecord
-chess_learning/engine.py     Stockfish review and its cache (work/review/)
-chess_learning/analysis.py   per-move classification from the review
-chess_learning/patterns.py   recurring tactical patterns and the practice mapping
-chess_learning/report.py     report.md and report.html
-chess_learning/refresh.py    fetch, review new games, patterns, report, publish
-chess_learning/web.py        study app bundle and server
+unblunder/cli.py        subcommands: start, review, extract, patterns, hints, report, all, refresh, web
+unblunder/games.py      loads data/<user>/archives/YYYY-MM.json into GameRecord
+unblunder/engine.py     Stockfish review and its cache (work/review/)
+unblunder/analysis.py   per-move classification from the review
+unblunder/patterns.py   recurring tactical patterns and the practice mapping
+unblunder/report.py     report.md and report.html
+unblunder/refresh.py    fetch, review new games, patterns, report, publish
+unblunder/web.py        study app bundle and server
 scripts/                     fetch_chesscom_games.py, fetch_lichess_games.py, get_stockfish.sh
 web/static/, web/tests/      study app and its tests
 docs/                        patterns.md, refresh.md, study-app.md; index.html = landing page (GitHub Pages)

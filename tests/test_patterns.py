@@ -4,9 +4,9 @@ from datetime import datetime, timezone
 
 import chess
 
-from chess_learning import hints as H
-from chess_learning import patterns as P
-from chess_learning.engine import MATE
+from unblunder import hints as H
+from unblunder import patterns as P
+from unblunder.engine import MATE
 
 
 def line(fen, ucis):

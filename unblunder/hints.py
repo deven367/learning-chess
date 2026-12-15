@@ -14,7 +14,7 @@ Engine facts per position (depth 18 by default, cached in work/hints_cache/<sha1
   after : the position after the played move -> the refutation
   best  : the position searched with root_moves=[best_uci] -> a fresh PV for the recorded best move
 
-Run: uv run python -m chess_learning.hints [--input ...] [--output work/hints.jsonl] [--depth 18] [--workers 8]
+Run: uv run python -m unblunder.hints [--input ...] [--output work/hints.jsonl] [--depth 18] [--workers 8]
 """
 
 from __future__ import annotations

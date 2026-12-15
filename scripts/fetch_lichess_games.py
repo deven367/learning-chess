@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 API = "https://lichess.org/api"
-USER_AGENT = "chess-learning-fetch/1.0"  # generic: carries no personal info
+USER_AGENT = "unblunder-fetch/1.0"  # generic: carries no personal info
 TIMEOUT = 60  # seconds without data before a request is retried
 MAX_ATTEMPTS = 5
 RATE_LIMIT_WAIT = 60  # lichess: after a 429, wait a full minute

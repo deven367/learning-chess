@@ -405,7 +405,7 @@ export function migrateLegacy(srs, dev) {
   return out;
 }
 
-// ------------------------------------------------------------------ server-side schema (mirrored in chess_learning/web.py)
+// ------------------------------------------------------------------ server-side schema (mirrored in unblunder/web.py)
 
 const EID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
 export const EVENT_KEYS = ["eid", "id", "kind", "grade", "attempts", "hints", "ok", "ts", "dev", "state"];
@@ -416,7 +416,7 @@ export const TS_MAX_AHEAD_MS = DAY;
 
 /**
  * Why `ev` is not a well-formed event, or null if it is: the same checks the server makes (check_event in
- * chess_learning/web.py), so the client can avoid pushing events the server would refuse. `now` bounds the timestamp
+ * unblunder/web.py), so the client can avoid pushing events the server would refuse. `now` bounds the timestamp
  * (`{ now: Infinity }` checks the shape only, e.g. for events already stored). An options object, so that
  * `list.filter(validEvent)` cannot pass an array index as the time.
  */

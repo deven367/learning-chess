@@ -1,0 +1,51 @@
+name: Publish to PyPI
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Python
+        run: uv python install 3.11
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke-test wheel install
+        run: |
+          uv venv /tmp/wheel-test --python 3.11
+          uv pip install --python /tmp/wheel-test/bin/python dist/*.whl
+          /tmp/wheel-test/bin/unblunder --help
+          /tmp/wheel-test/bin/python -c "from unblunder.cli import REPO_TEMPLATE; from unblunder.refresh import SCRIPTS; from unblunder.web import STATIC; assert REPO_TEMPLATE.is_file(), REPO_TEMPLATE; assert (SCRIPTS / 'get_stockfish.sh').is_file(), SCRIPTS; assert (STATIC / 'index.html').is_file(), STATIC"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/unblunder
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1

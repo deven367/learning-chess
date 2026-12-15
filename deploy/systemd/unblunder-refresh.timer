@@ -5,7 +5,7 @@ Description=Weekly chess insights refresh
 OnCalendar=Mon *-*-* 06:00
 Persistent=true
 RandomizedDelaySec=15m
-Unit=learning-chess-refresh.service
+Unit=unblunder-refresh.service
 
 [Install]
 WantedBy=timers.target

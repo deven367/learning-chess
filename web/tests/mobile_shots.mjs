@@ -2,7 +2,7 @@
 // Drives headless Chromium over the DevTools protocol with Node's built-in WebSocket; no dependencies.
 // Emulates a Pixel-class Android phone (412×915 CSS px, DPR 2.625, touch, Android Chrome UA), then 360 px and
 // landscape, and dispatches real touch events (Input.dispatchTouchEvent) to drag and tap moves on the board.
-//   uv run chess-learning web serve --no-build --port 8794 --strict-port --progress web/tests/tmp_progress.json &
+//   uv run unblunder web serve --no-build --port 8794 --strict-port --progress web/tests/tmp_progress.json &
 //   node web/tests/mobile_shots.mjs http://127.0.0.1:8794/ web/tests/shots              # phone checks + desktop "after"
 //   node web/tests/mobile_shots.mjs http://127.0.0.1:8794/ web/tests/shots --desktop before   # desktop baseline only
 // Desktop shots (1400×1000) are compared pixel by pixel with desktop-before-*.png when those exist.

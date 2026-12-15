@@ -33,7 +33,7 @@ test("applyUci: no piece on the from square throws", () => {
   assert.throws(() => applyUci("8/8/8/8/8/8/8/k6K w - - 0 1", "e2e4"), /no piece on e2/);
 });
 
-// The real bundle (web/dist, built by `chess-learning web build`): applyUci must agree with the pipeline's
+// The real bundle (web/dist, built by `unblunder web build`): applyUci must agree with the pipeline's
 // python-chess boards for every study position, for the best move (pv_fens[0]) and the game move (played_fen).
 const DIST = fileURLToPath(new URL("../dist/data/", import.meta.url));
 test("applyUci agrees with pv_fens[0] and played_fen on every bundled position", { skip: !existsSync(DIST + "index.json") && "web/dist not built" }, () => {

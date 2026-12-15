@@ -1,11 +1,11 @@
 [Unit]
 Description=Refresh chess insights (fetch new games, review them, recurring patterns, publish)
-Documentation=file://%h/projects/learning-chess/README.md
+Documentation=file://%h/projects/unblunder/README.md
 
 [Service]
 Type=oneshot
-WorkingDirectory=%h/projects/learning-chess
-ExecStart=%h/projects/learning-chess/.venv/bin/chess-learning refresh --quiet
+WorkingDirectory=%h/projects/unblunder
+ExecStart=%h/projects/unblunder/.venv/bin/unblunder refresh --quiet
 Nice=10
 IOSchedulingClass=idle
 CPUSchedulingPolicy=batch

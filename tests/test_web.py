@@ -6,9 +6,9 @@ from pathlib import Path
 import chess
 import pytest
 
-from chess_learning.cli import main
-from chess_learning.games import load_games
-from chess_learning.web import build_bundle, explanation, mentions_move, split_sections
+from unblunder.cli import main
+from unblunder.games import load_games
+from unblunder.web import build_bundle, explanation, mentions_move, split_sections
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
 USER = "martin9987"
@@ -143,7 +143,7 @@ def test_guided_preferred_over_unguided(setup, tmp_path):
 
 
 def fake_hint(rec: dict, **kw) -> dict:
-    """A hints.jsonl row (chess_learning.hints output contract)."""
+    """A hints.jsonl row (unblunder.hints output contract)."""
     h = {"id": rec["id"], "nudge": "What is Black threatening?", "threat": {"san": "Nxd7", "text": "…Nxd7 wins your queen"},
          "themes": ["Defend", "Pin"], "piece": "Use your queen on d7",
          "answer": {"san": rec["best_san"], "idea": "meets the threat, keeps +5.6"},
@@ -207,7 +207,7 @@ def test_cli_web_build_reports_hints(setup, tmp_path, capsys):
 
 
 def test_cli_all_runs_hints_after_extract(monkeypatch):
-    import chess_learning.cli as cli
+    import unblunder.cli as cli
 
     calls = []
     for name in ("review", "extract", "patterns", "hints", "report"):

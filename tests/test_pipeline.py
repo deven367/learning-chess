@@ -10,11 +10,11 @@ import chess
 import chess.pgn
 import pytest
 
-from chess_learning.cli import main
-from chess_learning.engine import find_stockfish
-from chess_learning.games import load_games
-from chess_learning import patterns as P
-from chess_learning.patterns import CONTEXT, MOTIFS
+from unblunder.cli import main
+from unblunder.engine import find_stockfish
+from unblunder.games import load_games
+from unblunder import patterns as P
+from unblunder.patterns import CONTEXT, MOTIFS
 
 FIXTURES = Path(__file__).parent / "fixtures" / "data"
 REPO = Path(__file__).resolve().parents[1]

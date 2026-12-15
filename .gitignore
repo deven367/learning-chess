@@ -10,6 +10,7 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+dist/
 
 # Engines and model weights
 bin/

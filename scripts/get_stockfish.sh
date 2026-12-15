@@ -5,7 +5,7 @@
 #   bash scripts/get_stockfish.sh --print-asset          # print the selected download URL
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-BIN="$repo/bin/stockfish"
+BIN="${STOCKFISH_BIN:-$repo/bin/stockfish}"
 TAG="${STOCKFISH_TAG:-latest}"
 
 print_asset=false
@@ -70,7 +70,7 @@ if [[ -n "${STOCKFISH_RELEASE_JSON:-}" ]]; then
 else
   api=https://api.github.com/repos/official-stockfish/Stockfish/releases
   [[ "$TAG" == latest ]] && url="$api/latest" || url="$api/tags/$TAG"
-  curl_args=(-fsSL -A 'chess-learning-setup/1.0')
+  curl_args=(-fsSL -A 'unblunder-setup/1.0')
   if [[ -n "${GITHUB_TOKEN:-}" ]]; then
     curl_args+=(-H "Authorization: Bearer $GITHUB_TOKEN")
   fi
@@ -104,7 +104,7 @@ if [[ -z "$exe" ]]; then
   echo "binary not found in archive" >&2
   exit 1
 fi
-mkdir -p "$repo/bin"
+mkdir -p "$(dirname "$BIN")"
 install -m 755 "$exe" "$BIN"
 if [[ "$os" == Darwin ]]; then
   command -v xattr >/dev/null 2>&1 && xattr -d com.apple.quarantine "$BIN" 2>/dev/null || true

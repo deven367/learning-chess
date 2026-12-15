@@ -1,10 +1,10 @@
 import chess
 import pytest
 
-from chess_learning.analysis import analyze_game, classify, fmt_eval, material_change, phase, winp
-from chess_learning.engine import MATE
-from chess_learning.extract import critical_positions
-from chess_learning.games import GameRecord, opening_family, opening_from_url, parse_time_control
+from unblunder.analysis import analyze_game, classify, fmt_eval, material_change, phase, winp
+from unblunder.engine import MATE
+from unblunder.extract import critical_positions
+from unblunder.games import GameRecord, opening_family, opening_from_url, parse_time_control
 
 # 1.e4 d5?! 2.Qg4?? hangs the queen to Bc8xg4 -- started with 58 s left of a 600 s clock.
 PGN = """[Event "Live Chess"]

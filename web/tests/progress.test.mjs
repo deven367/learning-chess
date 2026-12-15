@@ -18,7 +18,7 @@ class MemStorage {
 }
 const stored = (storage) => JSON.parse(storage.getItem(KEYS.log));
 
-// the server's contract (chess_learning/web.py): union by eid, version = number of stored events, ?since=N delta,
+// the server's contract (unblunder/web.py): union by eid, version = number of stored events, ?since=N delta,
 // every event checked on its own (refused ones come back in `rejected`, the rest are stored)
 function fakeServer({ absent = false, known = null } = {}) {
   const srv = { store: "s1", events: [], eids: new Set(), down: false, posts: 0, gets: 0 };

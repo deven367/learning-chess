@@ -1,4 +1,4 @@
-"""`chess-learning refresh`: keep the recurring-pattern insights current with one command.
+"""`unblunder refresh`: keep the recurring-pattern insights current with one command.
 
 fetch new chess.com or lichess games -> Stockfish-review only the new ones -> recurring patterns -> report -> publish.
 
@@ -28,11 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import asset_path
 from .engine import Settings, cache_path, find_stockfish, review_games
 from .games import detect_user, load_games
 from .patterns import practice_display
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+SCRIPTS = asset_path("scripts")
 FETCH_SCRIPTS = {"chesscom": SCRIPTS / "fetch_chesscom_games.py", "lichess": SCRIPTS / "fetch_lichess_games.py"}
 INSIGHTS_VERSION = 1
 
@@ -198,7 +199,7 @@ def publish(publish_dir: Path, work: Path, out: Path, insights: dict, log=print)
     publish_dir = Path(publish_dir)
     if not publish_dir.is_dir():
         log(f"refresh: WARNING publish dir {publish_dir}/ does not exist; skipping publish "
-            f"(run `chess-learning web build` once, or pass --publish DIR)")
+            f"(run `unblunder web build` once, or pass --publish DIR)")
         return []
     written = []
     for src, rel in ((Path(work) / "patterns.json", "data/patterns.json"),

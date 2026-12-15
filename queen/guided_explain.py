@@ -68,7 +68,7 @@ def log(msg):
 
 
 def winp(cp):
-    """Win% for the side the score is from (lichess model, same as chess_learning.analysis)."""
+    """Win% for the side the score is from (lichess model, same as unblunder.analysis)."""
     import math
     if cp >= MATE_CP - 1000:
         return 100.0

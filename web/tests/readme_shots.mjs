@@ -2,7 +2,7 @@
 // Drives headless Chromium over the DevTools protocol with Node's built-in WebSocket; no dependencies.
 // Start the built bundle on a scratch port with a scratch progress file (the study app records state there, and
 // `--no-build` keeps web/dist untouched), then run this against it:
-//   uv run chess-learning web serve --no-build --port 8795 --strict-port --progress "$(mktemp -d)/progress.json" &
+//   uv run unblunder web serve --no-build --port 8795 --strict-port --progress "$(mktemp -d)/progress.json" &
 //   node web/tests/readme_shots.mjs http://127.0.0.1:8795/ docs/screenshots
 // Writes report.png, patterns-phone.png, study-trainer.png, study-dashboard.png and study-phone.png (default theme,
 // light colour scheme, fresh temporary browser profile). The only study action is revealing hints, which grades nothing.

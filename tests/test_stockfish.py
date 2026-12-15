@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from chess_learning import engine
+from unblunder import engine
 
 REPO = Path(__file__).resolve().parents[1]
 ASSET_BASE = "https://example.invalid/Stockfish/"
@@ -111,10 +111,10 @@ def test_find_stockfish_precedence(monkeypatch):
 
 
 def test_launchd_refresh_schedule():
-    label = "io.stilltrying.learning-chess.refresh"
+    label = "io.stilltrying.unblunder.refresh"
     agent = plistlib.loads((REPO / "deploy" / "launchd" / f"{label}.plist").read_bytes())
     assert agent["Label"] == label
-    assert agent["ProgramArguments"] == ["__REPO__/.venv/bin/chess-learning", "refresh", "--quiet"]
+    assert agent["ProgramArguments"] == ["__REPO__/.venv/bin/unblunder", "refresh", "--quiet"]
     assert agent["WorkingDirectory"] == "__REPO__"
     assert agent["StartCalendarInterval"] == {"Weekday": 1, "Hour": 6, "Minute": 0}
     assert agent["StandardOutPath"] == agent["StandardErrorPath"] == "__REPO__/work/refresh.log"

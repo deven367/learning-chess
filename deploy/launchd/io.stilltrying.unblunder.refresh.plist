@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>io.stilltrying.learning-chess.refresh</string>
+  <string>io.stilltrying.unblunder.refresh</string>
   <key>ProgramArguments</key>
   <array>
-    <string>__REPO__/.venv/bin/chess-learning</string>
+    <string>__REPO__/.venv/bin/unblunder</string>
     <string>refresh</string>
     <string>--quiet</string>
   </array>

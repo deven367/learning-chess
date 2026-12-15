@@ -1,5 +1,5 @@
 /* Chess study app: dashboard, find-the-move trainer with spaced repetition, positions explorer, game viewer.
-   Vanilla JS ES modules, no dependencies. Data comes from data/*.json written by `chess-learning web build`.
+   Vanilla JS ES modules, no dependencies. Data comes from data/*.json written by `unblunder web build`.
    Study rules (scheduling, mastery, sessions) live in study.js; the synced progress log in progress.js. */
 
 import * as S from "./study.js";
@@ -335,7 +335,7 @@ function explainHtml(d) {
 // ------------------------------------------------------------------ progressive hints
 
 const FULL_KEY = "cl.fullAnalysis"; // remembers whether the long model analysis <details> is open
-const HINT_DEPTH = 18; // `chess-learning hints` default depth; hints.jsonl rows don't record it
+const HINT_DEPTH = 18; // `unblunder hints` default depth; hints.jsonl rows don't record it
 const MAX_ATTEMPTS = 2; // first wrong move: "try again"; second wrong move reveals
 const WRONG_FLASH_MS = 600; // a wrong first try stays on the board this long before it resets to the start
 // Levels in reveal order: nudge → threat (skipped when null) → themes → piece. Each reveals one at a time.
@@ -1156,7 +1156,7 @@ function drawSync() {
     init: ["sync…", "", "Connecting to the progress server"],
     syncing: ["syncing…", "", "Syncing study progress"],
     synced: ["synced ✓", "ok", `Progress is shared with your other devices through this server. Last sync ${last}. ${PROG.events.length} events · this browser: ${PROG.dev}`],
-    local: ["sync: local only", "warn", "This server has no /api/progress (e.g. a plain static server), so progress stays in this browser. Serve with `chess-learning web serve` to sync between devices."],
+    local: ["sync: local only", "warn", "This server has no /api/progress (e.g. a plain static server), so progress stays in this browser. Serve with `unblunder web serve` to sync between devices."],
     offline: [`sync: offline${n ? ` · ${n} pending` : ""}`, "warn", `Can't reach the server (${s.error || "network"}); progress is kept here and pushed when it is back. Last sync ${last}.`],
     error: ["sync error", "bad", `${s.error || "error"} · last sync ${last}`],
   }[s.mode] || ["sync", "", ""];
@@ -1192,7 +1192,7 @@ async function boot() {
     $("#who").textContent = `${index.meta.user} · ${index.meta.rating ?? ""}`;
   } catch (err) {
     console.error(err);
-    $("#app").innerHTML = `<div class="card"><h2>No data bundle</h2><p>Run <code>uv run chess-learning web serve</code> (it builds <code>web/dist/data</code> first).</p><p class="muted small">${esc(err.message)}</p></div>`;
+    $("#app").innerHTML = `<div class="card"><h2>No data bundle</h2><p>Run <code>uv run unblunder web serve</code> (it builds <code>web/dist/data</code> first).</p><p class="muted small">${esc(err.message)}</p></div>`;
     return;
   }
   PROG.load();

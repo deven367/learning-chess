@@ -1,13 +1,14 @@
-# learning-chess
+# unblunder
 
-[![Tests](https://github.com/deven367/learning-chess/actions/workflows/tests.yml/badge.svg)](https://github.com/deven367/learning-chess/actions/workflows/tests.yml)
+[![Tests](https://github.com/deven367/unblunder/actions/workflows/tests.yml/badge.svg)](https://github.com/deven367/unblunder/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/unblunder)](https://pypi.org/project/unblunder/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Setup builder](https://img.shields.io/badge/setup%20builder-stilltrying.io%2Flearning--chess-8a2be2)](https://stilltrying.io/learning-chess/)
+[![Setup builder](https://img.shields.io/badge/setup%20builder-stilltrying.io%2Funblunder-8a2be2)](https://stilltrying.io/unblunder/)
 
 Find the tactical mistakes you keep making in your Chess.com or Lichess games. Reviews your recent games locally with Stockfish and turns them into a ranked report, puzzle themes to practice, and an interactive trainer.
 
-> Stockfish decides what counts as a mistake. The optional LLM output only explains positions and can be wrong. Want the commands filled in with your username? Use the [interactive command builder](https://stilltrying.io/learning-chess/#start).
+> Stockfish decides what counts as a mistake. The optional LLM output only explains positions and can be wrong. Want the commands filled in with your username? Use the [interactive command builder](https://stilltrying.io/unblunder/#start).
 
 ## Use it with an AI agent
 
@@ -16,13 +17,13 @@ Install the [skill](SKILL.md) for your agent with one line.
 **Claude Code**
 
 ```bash
-curl -fsSL --create-dirs -o .claude/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md
+curl -fsSL --create-dirs -o .claude/skills/unblunder/SKILL.md https://raw.githubusercontent.com/deven367/unblunder/main/SKILL.md
 ```
 
 **Codex**
 
 ```bash
-curl -fsSL --create-dirs -o .agents/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md
+curl -fsSL --create-dirs -o .agents/skills/unblunder/SKILL.md https://raw.githubusercontent.com/deven367/unblunder/main/SKILL.md
 ```
 
 Run it from your workspace root, then tell the agent your Chess.com or Lichess username. It clones the repo, runs `start` and reports your top three patterns.
@@ -30,30 +31,30 @@ Run it from your workspace root, then tell the agent your Chess.com or Lichess u
 **Without installing the skill**, paste this prompt into Claude Code, Codex or another coding agent:
 
 ```text
-Set up https://github.com/deven367/learning-chess for my lichess account <username>: clone it, follow its SKILL.md, and show me my top three patterns.
+Set up https://github.com/deven367/unblunder for my lichess account <username>: clone it, follow its SKILL.md, and show me my top three patterns.
 ```
 
-Swap `lichess` for `chess.com` if that is where you play, or let the [builder](https://stilltrying.io/learning-chess/#start) write it for you.
+Swap `lichess` for `chess.com` if that is where you play, or let the [builder](https://stilltrying.io/unblunder/#start) write it for you.
 
 ## Quick start
 
 You need Git and [`uv`](https://docs.astral.sh/uv/). If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`.
 
 ```bash
-git clone https://github.com/deven367/learning-chess && cd learning-chess
+git clone https://github.com/deven367/unblunder && cd unblunder
 uv sync
 ```
 
 **Chess.com**
 
 ```bash
-uv run chess-learning start <username>
+uv run unblunder start <username>
 ```
 
 **Lichess**
 
 ```bash
-uv run chess-learning start <username> --site lichess
+uv run unblunder start <username> --site lichess
 ```
 
 `start` fetches your games, picks the time class you play most, reviews your 500 most recent games of it with Stockfish (cached in `work/`, so re-running is quick) and writes `reports/out/report.html`. The review is the slow step; let it finish, then open the report.
@@ -64,7 +65,7 @@ uv run chess-learning start <username> --site lichess
 - `--last 2000` reviews more games; `--last 0` reviews all of them.
 - `--time-class blitz` (or `rapid`, `bullet`, `classical`, `daily`) overrides the automatic choice.
 - `--workers N` sets how many Stockfish processes run in parallel (default 12, or your CPU count if lower).
-- `--goal 1800`, placed **before** the subcommand (`uv run chess-learning --goal 1800 start <username>`), sets the rating goal in the report title. By default it is the next round hundred at least 150 above your current rating.
+- `--goal 1800`, placed **before** the subcommand (`uv run unblunder --goal 1800 start <username>`), sets the rating goal in the report title. By default it is the next round hundred at least 150 above your current rating.
 
 Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored.
 
@@ -73,7 +74,7 @@ To run the steps yourself:
 ```bash
 bash scripts/get_stockfish.sh
 uv run python scripts/fetch_chesscom_games.py <username> --out data
-uv run chess-learning all
+uv run unblunder all
 ```
 
 For Lichess, fetch with `scripts/fetch_lichess_games.py` instead. `all` runs review, extract, patterns, hints and report, and analyzes rapid games unless you pass `--time-class`. Each step is also a subcommand of its own.
@@ -112,7 +113,7 @@ For Lichess, fetch with `scripts/fetch_lichess_games.py` instead. `all` runs rev
 **Study app.** Builds `web/dist/` and serves it at http://127.0.0.1:8765/:
 
 ```bash
-uv run chess-learning web serve
+uv run unblunder web serve
 ```
 
 Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>Enter</kbd> next, <kbd>1</kbd>–<kbd>4</kbd> grade, <kbd>F</kbd> flip, <kbd>?</kbd> help. Progress is stored in the browser and synced between devices through the server (`work/study_progress.json`). The server has **no login**: keep it on loopback or a private network. The app works but is maintenance-only (bug fixes, no new features). Details: [docs/study-app.md](docs/study-app.md).
@@ -120,7 +121,7 @@ Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>E
 **Weekly refresh.** One command that is cheap to repeat:
 
 ```bash
-uv run chess-learning refresh
+uv run unblunder refresh
 ```
 
 It fetches new games incrementally, Stockfish-reviews only the uncached games inside the reviewed window, recomputes the patterns and report, and publishes them to `web/dist/` if that folder exists. It analyzes rapid games unless you pass `--time-class` (`start` prints the exact command to use). It does not rebuild the study app's position deck. Flags, locking, the `insights.json` schema and failure statuses: [docs/refresh.md](docs/refresh.md).
@@ -132,11 +133,11 @@ Both options run every Monday at 06:00. On Linux with systemd, enable the user t
 
 ```bash
 uv sync
-systemctl --user link "$PWD/deploy/systemd/learning-chess-refresh.service" "$PWD/deploy/systemd/learning-chess-refresh.timer"
-systemctl --user enable --now learning-chess-refresh.timer
+systemctl --user link "$PWD/deploy/systemd/unblunder-refresh.service" "$PWD/deploy/systemd/unblunder-refresh.timer"
+systemctl --user enable --now unblunder-refresh.timer
 ```
 
-The systemd units assume the repo is at `~/projects/learning-chess`. On macOS, install the [launchd user agent](docs/refresh.md#macos-launchd-user-agent) from your checkout and read its log in `work/refresh.log`.
+The systemd units assume the repo is at `~/projects/unblunder`. On macOS, install the [launchd user agent](docs/refresh.md#macos-launchd-user-agent) from your checkout and read its log in `work/refresh.log`.
 
 Both publish `report.html`, a phone-friendly `patterns.html`, `data/patterns.json` and `data/insights.json` under `web/dist/` when that folder exists.
 
@@ -146,7 +147,7 @@ Both publish `report.html`, a phone-friendly `patterns.html`, `data/patterns.jso
 
 | Path | What's there |
 |---|---|
-| [`chess_learning/`](chess_learning/) | CLI and analysis code (review, extract, patterns, hints, report, refresh, web) |
+| [`unblunder/`](unblunder/) | CLI and analysis code (review, extract, patterns, hints, report, refresh, web) |
 | [`scripts/`](scripts/) | `fetch_chesscom_games.py`, `fetch_lichess_games.py` (stdlib-only, incremental), `get_stockfish.sh` |
 | [`docs/`](docs/) | [patterns](docs/patterns.md), [refresh](docs/refresh.md), [study app](docs/study-app.md), screenshots; `index.html` is the landing page |
 | [`web/`](web/) | Study app (`web/static/`, plain HTML/CSS/JS) and its node tests and browser scripts (`web/tests/`) |

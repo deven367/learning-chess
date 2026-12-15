@@ -1,4 +1,4 @@
-"""Static study app: `chess-learning web build` exports a data bundle + the app in web/static; `web serve` serves it.
+"""Static study app: `unblunder web build` exports a data bundle + the app in web/static; `web serve` serves it.
 
 Bundle layout (all JSON, written to --out, default web/dist):
   index.html, app.js, app.css,     copied from web/static (app.js imports the study.js / progress.js ES modules)
@@ -8,7 +8,7 @@ Bundle layout (all JSON, written to --out, default web/dist):
   data/pieces.json                 piece SVGs, rendered by python-chess (no third-party JS is used)
   data/games/<uuid>.json           one game: moves, FENs, evals, win%, plus full detail of its critical positions
 
-Hints: work/hints.jsonl (`chess-learning hints`: nudge / threat / themes / piece / answer idea / why-not, all from
+Hints: work/hints.jsonl (`unblunder hints`: nudge / threat / themes / piece / answer idea / why-not, all from
 Stockfish d18 + rules, merged by id into each position as `hints`; ids that match no position are ignored; without the
 file the app falls back to the plain Stockfish + LLM view).
 
@@ -48,7 +48,7 @@ import chess.svg
 from .analysis import GameAnalysis, analyze_game, fmt_eval
 from .engine import load_review
 from .extract import critical_positions, read_jsonl
-from . import report
+from . import asset_path, report
 from .games import GameRecord, opening_family
 from .report import (
     conversion_stats,
@@ -61,7 +61,7 @@ from .report import (
     _queen_line,
 )
 
-STATIC = Path(__file__).resolve().parents[1] / "web" / "static"
+STATIC = asset_path("web", "static")
 SECTION_RE = re.compile(r"^(ANALYSIS|BEST_MOVE|CRITICAL_LINE|PROMISING_MOVES|EVALUATION):[ \t]*", re.M)
 SECTIONS = ("analysis", "best_move", "critical_line", "promising_moves", "evaluation")
 
@@ -368,7 +368,8 @@ def build_bundle(user: str, games: list[GameRecord], work: Path, out: Path, guid
 # `version` is the number of stored events (the log only grows); `store` changes if the file is replaced, which
 # tells clients to fetch everything again.
 
-PROGRESS_DEFAULT = Path(__file__).resolve().parents[1] / "work" / "study_progress.json"
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+PROGRESS_DEFAULT = (_REPO_ROOT / "work" / "study_progress.json") if (_REPO_ROOT / "pyproject.toml").exists() else Path("work/study_progress.json")
 MAX_BODY = 1 << 20  # bytes per POST
 MAX_EVENTS = 50_000  # events in the store
 EVENT_KINDS = ("grade", "learnt", "unretire", "import")

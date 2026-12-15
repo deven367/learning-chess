@@ -239,7 +239,7 @@ Prose-quality proxies, over samples whose `BEST_MOVE` is exactly the target:
 | `match` | Meaning |
 |---|---|
 | `exact` | Parsed `BEST_MOVE` == `target_uci` (the input's `best_uci`) |
-| `near` | `BEST_MOVE` is one of depth-16 Stockfish's MultiPV-3 moves and is within 3 win% (`--near-win`) of its top move. The win% uses the same lichess curve as `chess_learning.analysis.winp`. `explained_win_gap` holds the gap. |
+| `near` | `BEST_MOVE` is one of depth-16 Stockfish's MultiPV-3 moves and is within 3 win% (`--near-win`) of its top move. The win% uses the same lichess curve as `unblunder.analysis.winp`. `explained_win_gap` holds the gap. |
 | `none` | Neither tier matched. `explained_*`, `text`, `raw_text`, `finish_reason`, `generated_tokens` and `request_seed` are null, the sections are empty strings, `critical_line_san` is `[]`, and `method` lists the methods tried. The frontend shows Stockfish only. |
 
 ### Output (`work/queen_guided.jsonl`)

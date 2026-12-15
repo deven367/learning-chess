@@ -346,7 +346,7 @@ def _practice_cell(pr: dict) -> str:
 
 
 def patterns_section(pj: dict, n: int = 12, n_examples: int = 3) -> list[str]:
-    """'Recurring patterns' from work/patterns.json (chess-learning patterns)."""
+    """'Recurring patterns' from work/patterns.json (unblunder patterns)."""
     from .patterns import example_line
 
     t, prm = pj["totals"], pj["params"]

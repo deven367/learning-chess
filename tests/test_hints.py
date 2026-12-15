@@ -7,8 +7,8 @@ import chess
 import chess.engine
 import pytest
 
-from chess_learning import hints as H
-from chess_learning.engine import find_stockfish
+from unblunder import hints as H
+from unblunder.engine import find_stockfish
 
 REPO = Path(__file__).resolve().parents[1]
 PROSE_MOVE = re.compile(r"\b(?:white|black)\s+(?:king|queen|rook|bishop|knight|pawn)\b|\b[a-h][1-8]-[a-h][1-8]\b", re.I)
