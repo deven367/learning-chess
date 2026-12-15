@@ -12,6 +12,7 @@ from .analysis import analyze_game
 from .engine import Settings, find_stockfish, load_review, review_games
 from .extract import critical_positions, read_jsonl, write_jsonl, write_puzzles
 from .games import detect_user, load_games
+from . import report
 from .report import build_markdown, render_html
 
 REPO_TEMPLATE = Path(__file__).resolve().parents[1] / "reports" / "template.html"
@@ -122,7 +123,7 @@ def cmd_report(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(md)
-    (out / "report.html").write_text(render_html(md, series, f"Road to 1500 — {user}", REPO_TEMPLATE))
+    (out / "report.html").write_text(render_html(md, series, f"Road to {report.GOAL} — {user}", REPO_TEMPLATE))
     print(f"report: {out}/report.md, {out}/report.html ({len(analyses)} reviewed games, {len(queen)} model explanations)")
 
 
@@ -164,6 +165,8 @@ def cmd_web(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="chess-learning", description=__doc__)
+    p.add_argument("--goal", type=int, default=report.GOAL,
+                   help=f"rating goal shown in the report and study app (default {report.GOAL}); goes before the subcommand")
     sub = p.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--user", help="chess.com username (default: the only player under --data)")
@@ -213,7 +216,7 @@ def main(argv=None):
         sp.set_defaults(func=fn)
     rf = sub.add_parser("refresh", help=cmd_refresh.__doc__)
     rf.set_defaults(func=cmd_refresh)
-    rf.add_argument("--user", default="martin9987", help="chess.com username (default martin9987)")
+    rf.add_argument("--user", help="chess.com username (default: the only player under --data)")
     rf.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
     rf.add_argument("--work", default="work", help="review cache / patterns dir (also holds work/.refresh.lock)")
     rf.add_argument("--out", default="reports/out", help="report output dir")
@@ -249,6 +252,7 @@ def main(argv=None):
     ws.add_argument("--strict-port", action="store_true", help="fail if --port is taken instead of trying the next ports")
     wp.set_defaults(func=cmd_web, no_build=False)
     args = p.parse_args(argv)
+    report.GOAL = args.goal
     args.func(args)
 
 

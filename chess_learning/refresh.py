@@ -29,7 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .engine import Settings, find_stockfish, review_games
-from .games import load_games
+from .games import detect_user, load_games
 from .patterns import practice_display
 
 FETCH_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "fetch_chesscom_games.py"
@@ -276,7 +276,7 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
             os.nice(args.nice)  # engine child processes inherit it
         except OSError as e:
             log(f"refresh: WARNING could not lower priority: {e}")
-    user, tc = args.user.lower(), args.time_class
+    tc = args.time_class
     timings: dict[str, float] = {}
     status, detail = "ok", None
     new_games = 0
@@ -289,6 +289,8 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         return time.perf_counter()
 
     try:
+        timed("review" if args.no_fetch else "fetch")
+        user = (args.user or detect_user(data)).lower()  # no --user: the only player under --data
         # 1. fetch (a network failure is not fatal: continue with the data on disk)
         if args.no_fetch:
             plog("refresh: fetch skipped (--no-fetch)")

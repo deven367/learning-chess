@@ -48,6 +48,7 @@ import chess.svg
 from .analysis import GameAnalysis, analyze_game, fmt_eval
 from .engine import load_review
 from .extract import critical_positions, read_jsonl
+from . import report
 from .games import GameRecord, opening_family
 from .report import (
     conversion_stats,
@@ -271,7 +272,7 @@ def build_index(user: str, games: list[GameRecord], analyses: list[GameAnalysis]
             "user": user, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "games": len(games), "reviewed": len(analyses), "positions": len(positions),
             "rating": last.rating if last else None, "rating_date": last.date if last else None,
-            "peak": peak.rating if peak else None, "peak_date": peak.date if peak else None, "target": 1500,
+            "peak": peak.rating if peak else None, "peak_date": peak.date if peak else None, "target": report.GOAL,
             "player_moves": len(pm), "per100": {k: round(100 * cls[k] / len(pm), 2) if pm else 0
                                                 for k in ("inaccuracy", "mistake", "blunder")},
             "explanations": sources,

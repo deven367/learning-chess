@@ -1,24 +1,46 @@
 # learning-chess
 
-Insights from your own chess.com games, to get from 1280 to 1500 rapid quickly. The repo fetches every game of `martin9987`, reviews it with Stockfish, finds the tactical patterns you keep missing or allowing, and maps each one to chess.com puzzle themes and an over-the-board habit. You then practise those themes on chess.com.
+Insights from your own chess.com games. The repo fetches every game you have played, reviews each one with Stockfish, finds the tactical patterns you keep missing or allowing, and maps each one to puzzle themes and an over-the-board habit. You then practise those themes on chess.com or lichess.
 
 Stockfish decides what counts as a mistake. An optional LLM only explains positions and can be wrong.
 
+![The report: the top five things to fix, ranked by points lost per 100 games](docs/screenshots/report.png)
+
+<p>
+  <img src="docs/screenshots/study-dashboard.png" width="49%" alt="Study app dashboard: rating, peak, distance to the goal and the rating chart">
+  <img src="docs/screenshots/study-trainer.png" width="49%" alt="Study app trainer: a position from your own game with two hints revealed">
+</p>
+<p>
+  <img src="docs/screenshots/patterns-phone.png" width="30%" alt="Phone page: your top patterns to practise this month">
+  <img src="docs/screenshots/study-phone.png" width="30%" alt="Study app trainer on a phone">
+</p>
+
 ## Quick start
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) and a Stockfish binary (`scripts/get_stockfish.sh` downloads one into `bin/`).
+Prerequisites: [uv](https://docs.astral.sh/uv/) and a Stockfish binary. `scripts/get_stockfish.sh` downloads one into `bin/` on Linux x86-64. On other systems install it yourself (`brew install stockfish`, `sudo apt install stockfish`); any `stockfish` on your `PATH` is picked up.
 
 ```bash
+git clone https://github.com/deven367/learning-chess && cd learning-chess
 uv sync
 bash scripts/get_stockfish.sh
-uv run python scripts/fetch_chesscom_games.py martin9987 --out data   # writes data/martin9987/
-uv run chess-learning review --workers 12                             # Stockfish review of rapid games (cached)
-uv run chess-learning extract                                         # critical positions + puzzles
-uv run chess-learning patterns                                        # recurring patterns
-uv run chess-learning report                                          # report, with the patterns section
+uv run python scripts/fetch_chesscom_games.py <username> --out data   # writes data/<username>/
+uv run chess-learning all                                             # review, extract, patterns, hints, report
 ```
 
-Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored. `uv run chess-learning all` runs review, extract, patterns, hints and report in one go.
+Open `reports/out/report.html` when it finishes. The review is the slow step: it runs Stockfish on every position of every rapid game, then caches the result in `work/`, so later runs are quick. Useful flags:
+
+- `--last 300` reviews only your most recent games.
+- `--time-class blitz` (or `bullet`, `daily`, `all`) if you do not play rapid.
+- `--workers N` sets how many Stockfish processes run in parallel (default 12).
+- `--goal 1800`, placed before the subcommand (`uv run chess-learning --goal 1800 all`), sets the rating goal shown in the report. The default is 1500.
+
+Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored. `all` runs `review`, `extract`, `patterns`, `hints` and `report` in order; each is also a subcommand of its own.
+
+## Use it with an AI agent
+
+The repo ships an [AGENTS.md](AGENTS.md) that tells a coding agent (Claude Code, Codex and similar) how to set everything up. Give it your username and it takes it from there:
+
+> Clone https://github.com/deven367/learning-chess, read AGENTS.md, and set it up for my chess.com account `<username>`.
 
 ## Weekly refresh
 
@@ -34,7 +56,7 @@ One command that is cheap to repeat. It runs these steps in order and stops at t
 4. Rebuild the report.
 5. Publish the results to `web/dist`.
 
-To run it every Monday at 06:00 with a systemd user timer:
+To run it every Monday at 06:00 with a systemd user timer (the unit files assume the repo is at `~/projects/learning-chess`; edit them if yours is elsewhere):
 
 ```bash
 uv sync
@@ -55,7 +77,6 @@ Results appear under `web/dist/`: `report.html`, a phone-friendly `patterns.html
 A local web app with a spaced-repetition trainer on your critical positions, plus dashboard, positions and game viewer. It works but is no longer under development.
 
 ```bash
-uv run chess-learning hints        # once: progressive hints (Stockfish depth 18, takes minutes)
 uv run chess-learning web serve    # builds web/dist, then serves http://127.0.0.1:8765/
 ```
 
@@ -69,9 +90,9 @@ scripts/          fetch_chesscom_games.py (stdlib-only, incremental), get_stockf
 deploy/systemd/   weekly refresh service and timer
 web/static/       study app (plain HTML/CSS/JS); web/tests/ holds its node tests and browser scripts
 reports/          HTML report template (outputs go to reports/out/)
-queen/            optional GPU LLM explanations on the lair cluster
+queen/            optional GPU LLM explanations (the author's cluster setup)
 tests/            pytest suite
-docs/             reference docs: patterns, refresh, study app
+docs/             reference docs: patterns, refresh, study app; screenshots
 data/, work/      fetched games and analysis caches (gitignored)
 ```
 
@@ -82,16 +103,21 @@ STOCKFISH=$PWD/bin/stockfish uv run pytest -q
 node --test web/tests/
 ```
 
-Code moves between machines through git: `origin` is GitHub, and `lair` is a bare repo (`lair:/data/user/demistry/git/chess-learning.git`) used to sync the cluster.
+The README screenshots are regenerated with `web/tests/readme_shots.mjs`; its header says how. Contributions are welcome. Keep game data out of commits, and read [AGENTS.md](AGENTS.md) for the rules a change is held to.
 
 ## Optional: LLM explanations on GPU
 
-`queen/` runs the `princeton-nlp/queen_pawn-8` chess LLM on the lair Slurm cluster to explain critical positions in prose. Its output feeds the report (`report --queen work/queen_outputs.jsonl`) and the study app. Setup and usage are in [queen/README.md](queen/README.md).
+`queen/` runs the `princeton-nlp/queen_pawn-8` chess LLM on a Slurm GPU cluster to explain critical positions in prose. Its output feeds the report (`report --queen work/queen_outputs.jsonl`) and the study app. The scripts and paths there are written for the author's cluster, so treat [queen/README.md](queen/README.md) as a worked example. Nothing else in the repo needs it.
 
 ## Known limitations
 
+- Only chess.com accounts are supported. lichess games are not fetched; lichess appears only as a free place to practise puzzle themes.
 - `review` reuses cached games even when `--depth` or `--nodes` changes. Pass `--force` to re-analyse them.
 - `report` reads the existing `work/critical_positions.jsonl`. Re-run `extract` after changing filters.
 - `refresh` never runs `extract`, `hints` or `web build`, so the study app's position deck stays fixed.
 - About 56% of errors get no tactical label, because patterns are only recorded when the rule's follow-through is verified.
 - chess.com removed several puzzle themes in Sept 2026 (Defense, Deflection and others) and the current names can't be confirmed from outside the app. Each pattern names a chess.com theme only where one likely still exists, and always a free lichess theme as fallback.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The code depends on [python-chess](https://github.com/niklasf/python-chess) and [Stockfish](https://stockfishchess.org/), both GPL-3.0; Stockfish is downloaded at setup, not bundled. Game data comes from chess.com's public API. This project is not affiliated with chess.com or lichess.

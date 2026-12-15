@@ -1,5 +1,8 @@
 # QUEEN (queen_pawn-8) on lair
 
+> This directory documents the author's own Slurm cluster (`lair`). The paths and job scripts are
+> specific to that cluster, and nothing in the main pipeline needs any of it. Treat it as a worked example.
+
 [`princeton-nlp/queen_pawn-8`](https://huggingface.co/princeton-nlp/queen_pawn-8) is a chess
 LLM: a SmolLM3-3B decoder fine-tuned with cross-attention to an LC0 BT5 board encoder. It
 writes a prose analysis of a position and names a move. The weights and the vLLM

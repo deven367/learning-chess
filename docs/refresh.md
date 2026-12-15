@@ -3,13 +3,13 @@
 `chess-learning refresh` keeps the insights current with one command: it fetches new chess.com games, Stockfish-reviews only the games without a cache entry, recomputes the recurring patterns, rebuilds the report and publishes the outputs.
 
 ```bash
-uv run chess-learning refresh                       # user martin9987, rapid, depth 13, half the CPUs, publish to web/dist
+uv run chess-learning refresh                       # the only player under data/, rapid, depth 13, half the CPUs, publish to web/dist
 uv run chess-learning refresh --no-fetch --workers 4 --publish /tmp/dist --quiet
 ```
 
 ## Options
 
-`--user`, `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
+`--user` (default: the only player under `--data`), `--time-class` (default rapid), `--workers` (default: half the CPUs), `--depth` (default 13), `--no-fetch`, `--publish DIR` (default `web/dist`; skipped with a warning when the dir doesn't exist), `--quiet` (final summary only), plus `--data`, `--work`, `--out`, `--engine`, `--nice`.
 
 ## Behaviour
 
@@ -41,7 +41,7 @@ Written under `--publish`:
   "schema_version": 1,
   "generated": "2026-12-13T17:00:00Z",   // UTC time of this refresh
   "as_of": "2026-12-12",                  // date of the newest game in the patterns
-  "user": "martin9987", "time_class": "rapid",
+  "user": "<username>", "time_class": "rapid",
   "rating": 1280,                          // current rating of that time class (stats.json), null if unknown
   "peak": 1414,                            // best rating of that time class
   "games_reviewed": 2455,                  // games behind the patterns
