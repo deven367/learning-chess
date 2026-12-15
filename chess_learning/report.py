@@ -15,7 +15,15 @@ import chess.svg
 from .analysis import THRESHOLDS, GameAnalysis
 from .games import GameRecord
 
-GOAL = 1500  # rating goal in the title, summary and chart; the CLI's --goal overrides it
+GOAL: int | None = None  # rating goal in the title, summary and chart; set by the CLI's --goal
+
+
+def goal(rating: int | None) -> int:
+    """The rating goal: --goal when given, else the next round hundred at least 150 above the current rating
+    (1280 -> 1500), so the report suits any player."""
+    if GOAL is not None:
+        return GOAL
+    return 1500 if rating is None else -(-(rating + 150) // 100) * 100
 
 WIN_WP, LOST_WP = 80.0, 20.0  # "clearly winning" / "clearly lost" thresholds (player-POV win%)
 
@@ -278,8 +286,9 @@ def rating_trend(games: list[GameRecord]) -> tuple[str, list[tuple[str, int]]]:
     peak = max(games, key=lambda g: g.rating)
     cutoff = games[-1].end_time - 90 * 86400
     ago = next((g for g in games if g.end_time >= cutoff), games[0])
+    target = goal(games[-1].rating)
     lines = [f"Current **{games[-1].rating}** ({games[-1].date}), peak **{peak.rating}** ({peak.date}), "
-             f"last 90 days {games[-1].rating - ago.rating:+d}. Distance to {GOAL}: **{GOAL - games[-1].rating}**.",
+             f"last 90 days {games[-1].rating - ago.rating:+d}. Distance to {target}: **{target - games[-1].rating}**.",
              "", "<!--chart:rating-->", ""]
     rows = [[m, len(months[m]), r, pct(sum(g.score for g in months[m]), len(months[m]))] for m, r in series[-18:]]
     lines.append(table(["month", "games", "rating at month end", "score"], rows))
@@ -386,7 +395,8 @@ def build_markdown(user: str, time_class: str, games: list[GameRecord], analyses
     end, tm, cs, ts = ending_stats(games), time_stats(analyses), conversion_stats(analyses), tactic_stats(analyses)
     pm = [m for ga in analyses for m in ga.player_moves]
     rv = sorted(ga.game.date for ga in analyses)
-    md = [f"# Road to {GOAL} — {user} ({time_class})", "",
+    target = goal(games[-1].rating if games else None)
+    md = [f"# Road to {target} — {user} ({time_class})", "",
           f"Generated {datetime.now(timezone.utc):%Y-%m-%d}. {len(games)} {time_class} games"
           + (f" ({games[0].date} → {games[-1].date})" if games else "")
           + f"; Stockfish-reviewed: **{len(analyses)}**" + (f" ({rv[0]} → {rv[-1]})" if rv else "") + ". "
@@ -397,7 +407,7 @@ def build_markdown(user: str, time_class: str, games: list[GameRecord], analyses
         md += [f"Per game you average **{c['blunder'] / len(analyses):.2f} blunders**, {c['mistake'] / len(analyses):.2f} mistakes "
                f"and {c['inaccuracy'] / len(analyses):.2f} inaccuracies; mean win chance lost per move {mean(m.drop for m in pm):.1f}.", ""]
 
-    md += [f"## Top 5 things to fix to reach {GOAL}", "",
+    md += [f"## Top 5 things to fix to reach {target}", "",
            "Ranked by estimated points lost per 100 reviewed games (a lost game whose decisive error has that cause = 1 point, "
            "a draw = 0.5; causes overlap, so do not add them up).", ""]
     for i, f in enumerate(top_fixes(games, analyses, openings), 1):
@@ -409,7 +419,7 @@ def build_markdown(user: str, time_class: str, games: list[GameRecord], analyses
     md += ["## Rating trend", "", trend_md, "",
            "## Results by colour", "", table(["colour", "games", "W", "D", "L", "score"], results_by_color(games)), ""]
 
-    md += ["## Openings", "", "Grouped by opening family (from chess.com's ECOUrl). ⚠ = played often and scoring ≥5 points "
+    md += ["## Openings", "", "Grouped by opening family. ⚠ = played often and scoring ≥5 points "
            "below your average with that colour. Errors = mistakes+blunders per 100 moves (reviewed games).", ""]
     for color, rows in openings.items():
         md += [f"### As {color.title()}", "",
@@ -485,9 +495,10 @@ def rating_svg(series: list[tuple[str, int]], w: int = 760, h: int = 220) -> str
     pts = " ".join(f"{x(i):.1f},{y(r):.1f}" for i, (_, r) in enumerate(series))
     dots = "".join(f'<circle cx="{x(i):.1f}" cy="{y(r):.1f}" r="7" class="hit"><title>{m}: {r}</title></circle>'
                    for i, (m, r) in enumerate(series))
-    goal = f'<line x1="{pad_l}" x2="{w - pad_r}" y1="{y(GOAL):.1f}" y2="{y(GOAL):.1f}" class="goal"/>' if lo <= GOAL <= hi else ""
+    target = goal(series[-1][1] if series else None)
+    goal_line = f'<line x1="{pad_l}" x2="{w - pad_r}" y1="{y(target):.1f}" y2="{y(target):.1f}" class="goal"/>' if lo <= target <= hi else ""
     return (f'<svg class="chart" viewBox="0 0 {w} {h}" role="img" aria-label="Rating at the end of each month">'
-            f'{grid}{goal}{years}<polyline points="{pts}" class="line"/>{dots}</svg>')
+            f'{grid}{goal_line}{years}<polyline points="{pts}" class="line"/>{dots}</svg>')
 
 
 def board_svg(fen: str, color: str) -> str:

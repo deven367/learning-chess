@@ -1,6 +1,6 @@
 """`chess-learning refresh`: keep the recurring-pattern insights current with one command.
 
-fetch new chess.com games -> Stockfish-review only the new ones -> recurring patterns -> report -> publish.
+fetch new chess.com or lichess games -> Stockfish-review only the new ones -> recurring patterns -> report -> publish.
 
 It deliberately does NOT run extract / hints / web build: the trainer's position deck is frozen, and
 rebuilding it would reshuffle the deck and orphan study progress.
@@ -28,11 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from .engine import Settings, find_stockfish, review_games
+from .engine import Settings, cache_path, find_stockfish, review_games
 from .games import detect_user, load_games
 from .patterns import practice_display
 
-FETCH_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "fetch_chesscom_games.py"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+FETCH_SCRIPTS = {"chesscom": SCRIPTS / "fetch_chesscom_games.py", "lichess": SCRIPTS / "fetch_lichess_games.py"}
 INSIGHTS_VERSION = 1
 
 
@@ -162,7 +163,7 @@ def build_insights(pj: dict, stats: dict | None, time_class: str, new_games: int
     top = []
     for t in pj.get("summary", {}).get("top_repeated", [])[:3]:
         full = by_key.get(t["key"], {})
-        practice, practice_url = practice_display(full.get("practice") or {})
+        practice, practice_url = practice_display(full.get("practice") or {}, pj.get("site", "chesscom"))
         top.append({
             "name": t["name"],
             "occurrences": t["occurrences"],
@@ -227,9 +228,19 @@ def mark_failed(publish_dir: Path, step: str, detail: str) -> None:
 # --------------------------------------------------------------------------- steps
 
 
-def fetch_games(user: str, data: Path, quiet: bool = False) -> tuple[bool, str]:
-    """Run the incremental chess.com scraper. Returns (ok, message); never raises on network trouble."""
-    cmd = [sys.executable, str(FETCH_SCRIPT), user, "--out", str(data)]
+def player_site(data: Path, user: str) -> str:
+    """'lichess' when the lichess fetcher wrote this player's manifest.json, else 'chesscom'."""
+    try:
+        site = json.loads((Path(data) / user.lower() / "manifest.json").read_text()).get("site")
+    except (OSError, ValueError):
+        site = None
+    return site if site in FETCH_SCRIPTS else "chesscom"
+
+
+def fetch_games(user: str, data: Path, quiet: bool = False, site: str | None = None) -> tuple[bool, str]:
+    """Run the incremental scraper of the player's site (default: the one that fetched them before, else chess.com).
+    Returns (ok, message); never raises on network trouble."""
+    cmd = [sys.executable, str(FETCH_SCRIPTS[site or player_site(data, user)]), user, "--out", str(data)]
     try:
         r = subprocess.run(cmd, capture_output=quiet, text=True, timeout=1800)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -308,6 +319,10 @@ def _run_locked(args, work: Path, out: Path, data: Path, log) -> int:
         t = timed("review")
         arch = data / user / "archives"
         games = load_games(arch, user, tc) if arch.is_dir() else []
+        # after `start --last N` only recent games are reviewed: do not reach further back than the oldest of them
+        oldest = min((g.end_time for g in games if cache_path(work, g.uuid).exists()), default=None)
+        if oldest is not None:
+            games = [g for g in games if g.end_time >= oldest]
         if not games:
             raise StepError(f"no {tc} games for {user} under {data}/{user}/archives"
                             + ("; run without --no-fetch or check the network" if args.no_fetch else ""))

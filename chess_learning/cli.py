@@ -1,9 +1,11 @@
-"""`chess-learning review | extract | patterns | hints | report | all | refresh | web`."""
+"""`chess-learning start | review | extract | patterns | hints | report | all | refresh | web`."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -123,7 +125,7 @@ def cmd_report(args):
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.md").write_text(md)
-    (out / "report.html").write_text(render_html(md, series, f"Road to {report.GOAL} — {user}", REPO_TEMPLATE))
+    (out / "report.html").write_text(render_html(md, series, f"Road to {report.goal(all_games[-1].rating if all_games else None)} — {user}", REPO_TEMPLATE))
     print(f"report: {out}/report.md, {out}/report.html ({len(analyses)} reviewed games, {len(queen)} model explanations)")
 
 
@@ -132,6 +134,52 @@ def cmd_all(args):
     for step in (cmd_review, cmd_extract, cmd_patterns, cmd_hints, cmd_report):
         step(args)
     print(f"all: done in {time.perf_counter() - t0:.1f}s")
+
+
+def cmd_start(args):
+    """Everything from a username: get Stockfish, fetch your chess.com or lichess games, review, patterns, hints, report."""
+    from collections import Counter
+
+    from .refresh import SCRIPTS, fetch_games
+
+    user, data = args.username.strip().lower(), Path(args.data)
+    site_name = {"chesscom": "chess.com", "lichess": "lichess"}[args.site]
+    try:
+        find_stockfish(args.engine)
+    except SystemExit:
+        print("start: no Stockfish found; downloading one into bin/", flush=True)
+        if subprocess.run(["bash", str(SCRIPTS / "get_stockfish.sh")]).returncode != 0:
+            sys.exit("start: could not download Stockfish for this system. Install it (`brew install stockfish`, "
+                     "`sudo apt install stockfish`) or pass --engine PATH, then run this again.")
+        args.engine = str(SCRIPTS.parent / "bin" / "stockfish")
+
+    print(f"start: fetching {user}'s games from {site_name}", flush=True)
+    ok, msg = fetch_games(user, data, site=args.site)
+    arch = data / user / "archives"
+    counts = Counter(g.time_class for g in load_games(arch, user, "all")) if arch.is_dir() else Counter()
+    if not counts:
+        for d in (arch, arch.parent):  # a failed first fetch must not leave an empty player behind
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        sys.exit(f"start: no games for {user} on {site_name}" + ("" if ok else f" ({msg})")
+                 + ". Check the spelling, and pass --site lichess for a lichess account.")
+    if not ok:
+        print(f"start: WARNING the download did not finish ({msg}); continuing with the games on disk", file=sys.stderr)
+    tc = args.time_class
+    if not tc:
+        tc = counts.most_common(1)[0][0]
+        print(f"start: analysing your {tc} games ({counts[tc]} of {sum(counts.values())}); change with --time-class")
+    args.user, args.time_class, args.last = user, tc, args.last or None
+
+    t0 = time.perf_counter()
+    for step in (cmd_review, cmd_extract, cmd_patterns, *(() if args.no_hints else (cmd_hints,)), cmd_report):
+        step(args)
+    flag = "" if tc == "rapid" else f" --time-class {tc}"
+    print(f"start: done in {time.perf_counter() - t0:.0f}s. {user} on {site_name}, {tc} games")
+    print(f"  report      {args.out}/report.html")
+    print(f"  patterns    {args.out}/patterns.md")
+    print(f"  study app   uv run chess-learning web serve{flag}")
+    print(f"  later       uv run chess-learning refresh{flag}   (fetches and reviews only new games)")
 
 
 def cmd_refresh(args):
@@ -165,19 +213,20 @@ def cmd_web(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="chess-learning", description=__doc__)
-    p.add_argument("--goal", type=int, default=report.GOAL,
-                   help=f"rating goal shown in the report and study app (default {report.GOAL}); goes before the subcommand")
+    p.add_argument("--goal", type=int, help="rating goal shown in the report and study app (default: the next round "
+                   "hundred at least 150 above your current rating); goes before the subcommand")
     sub = p.add_subparsers(dest="cmd", required=True)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--user", help="chess.com username (default: the only player under --data)")
+    common.add_argument("--user", help="username (default: the only player under --data)")
     common.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
     common.add_argument("--work", default="work", help="cache + critical_positions.jsonl dir")
     common.add_argument("--out", default="reports/out", help="report / puzzle output dir")
-    common.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | daily | all")
+    common.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | classical | daily | all")
     common.add_argument("--last", type=int, help="only the N most recent games")
     common.add_argument("--since", help="only games ending on/after YYYY-MM-DD")
     rv = argparse.ArgumentParser(add_help=False)
-    rv.add_argument("--workers", type=int, default=12, help="parallel single-threaded Stockfish processes")
+    rv.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 4),
+                    help="parallel single-threaded Stockfish processes (default: 12, or the CPU count if lower)")
     rv.add_argument("--depth", type=int, default=13, help="search depth per position (default 13)")
     rv.add_argument("--nodes", type=int, help="nodes per position (overrides --depth)")
     rv.add_argument("--hash", type=int, default=32, help="hash MB per engine")
@@ -214,17 +263,27 @@ def main(argv=None):
                               ("all", cmd_all, [common, rv, ex, rp, ha, llm, pt])):
         sp = sub.add_parser(name, parents=parents, help=fn.__doc__)
         sp.set_defaults(func=fn)
+    st = sub.add_parser("start", parents=[rv, ex, rp, ha, llm, pt], help=cmd_start.__doc__)
+    st.set_defaults(func=cmd_start, since=None)
+    st.add_argument("username", help="your chess.com or lichess username")
+    st.add_argument("--site", choices=("chesscom", "lichess"), default="chesscom", help="where you play (default chesscom)")
+    st.add_argument("--data", default="data", help="dir the games are saved under, as <user>/archives/YYYY-MM.json")
+    st.add_argument("--work", default="work", help="cache + critical_positions.jsonl dir")
+    st.add_argument("--out", default="reports/out", help="report / puzzle output dir")
+    st.add_argument("--time-class", help="rapid | blitz | bullet | classical | daily (default: the one you play most)")
+    st.add_argument("--last", type=int, default=500, help="review only your N most recent games (default 500; 0 = all)")
+    st.add_argument("--no-hints", action="store_true", help="skip the study app's progressive hints (saves a few minutes)")
     rf = sub.add_parser("refresh", help=cmd_refresh.__doc__)
     rf.set_defaults(func=cmd_refresh)
-    rf.add_argument("--user", help="chess.com username (default: the only player under --data)")
+    rf.add_argument("--user", help="username (default: the only player under --data)")
     rf.add_argument("--data", default="data", help="dir holding <user>/archives/YYYY-MM.json")
     rf.add_argument("--work", default="work", help="review cache / patterns dir (also holds work/.refresh.lock)")
     rf.add_argument("--out", default="reports/out", help="report output dir")
-    rf.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | daily (default rapid)")
+    rf.add_argument("--time-class", default="rapid", help="rapid | blitz | bullet | classical | daily (default rapid)")
     rf.add_argument("--workers", type=int, help="parallel single-threaded Stockfish processes (default: half the CPUs)")
     rf.add_argument("--depth", type=int, default=13, help="search depth per position (default 13)")
     rf.add_argument("--engine", help="Stockfish path (default bin/stockfish, $STOCKFISH, PATH)")
-    rf.add_argument("--no-fetch", action="store_true", help="skip the chess.com download; use the games on disk")
+    rf.add_argument("--no-fetch", action="store_true", help="skip the download; use the games on disk")
     rf.add_argument("--publish", default="web/dist", help="dir the web server serves; outputs are copied there "
                                                           "(skipped with a warning if it does not exist)")
     rf.add_argument("--nice", type=int, default=10, help="CPU niceness for the run and its engines (default 10)")

@@ -1,6 +1,8 @@
 # learning-chess
 
-Insights from your own chess.com games. The repo fetches every game you have played, reviews each one with Stockfish, finds the tactical patterns you keep missing or allowing, and maps each one to puzzle themes and an over-the-board habit. You then practise those themes on chess.com or lichess.
+Insights from your own chess.com or lichess games. The repo fetches every game you have played, reviews each one with Stockfish, finds the tactical patterns you keep missing or allowing, and maps each one to puzzle themes and an over-the-board habit. You then practise those themes on chess.com or lichess.
+
+Landing page, with a box that builds the setup command for your username: [stilltrying.io/learning-chess](https://stilltrying.io/learning-chess/).
 
 Stockfish decides what counts as a mistake. An optional LLM only explains positions and can be wrong.
 
@@ -17,30 +19,49 @@ Stockfish decides what counts as a mistake. An optional LLM only explains positi
 
 ## Quick start
 
-Prerequisites: [uv](https://docs.astral.sh/uv/) and a Stockfish binary. `scripts/get_stockfish.sh` downloads one into `bin/` on Linux x86-64. On other systems install it yourself (`brew install stockfish`, `sudo apt install stockfish`); any `stockfish` on your `PATH` is picked up.
+You need [uv](https://docs.astral.sh/uv/) and git. One command then does everything from your username:
 
 ```bash
 git clone https://github.com/deven367/learning-chess && cd learning-chess
 uv sync
+uv run chess-learning start <username>                  # chess.com
+uv run chess-learning start <username> --site lichess   # lichess
+```
+
+`start` downloads Stockfish into `bin/` if you have none (Linux x86-64; elsewhere run `brew install stockfish` or `sudo apt install stockfish` first), fetches your games, picks the time class you play most, reviews your 500 most recent games of it and writes the report. Open `reports/out/report.html` when it finishes. The review is the slow step; it is cached in `work/`, so running `start` again is quick. Useful flags:
+
+- `--last 2000` reviews more games; `--last 0` reviews all of them.
+- `--time-class blitz` (or `rapid`, `bullet`, `classical`, `daily`) overrides the automatic choice.
+- `--workers N` sets how many Stockfish processes run in parallel (default 12, or your CPU count if lower).
+- `--goal 1800`, placed before the subcommand (`uv run chess-learning --goal 1800 start <username>`), sets the rating goal in the report title. By default it is the next round hundred at least 150 above your current rating.
+
+Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored.
+
+### Run the steps yourself
+
+```bash
 bash scripts/get_stockfish.sh
-uv run python scripts/fetch_chesscom_games.py <username> --out data   # writes data/<username>/
+uv run python scripts/fetch_chesscom_games.py <username> --out data   # or scripts/fetch_lichess_games.py
 uv run chess-learning all                                             # review, extract, patterns, hints, report
 ```
 
-Open `reports/out/report.html` when it finishes. The review is the slow step: it runs Stockfish on every position of every rapid game, then caches the result in `work/`, so later runs are quick. Useful flags:
-
-- `--last 300` reviews only your most recent games.
-- `--time-class blitz` (or `bullet`, `daily`, `all`) if you do not play rapid.
-- `--workers N` sets how many Stockfish processes run in parallel (default 12).
-- `--goal 1800`, placed before the subcommand (`uv run chess-learning --goal 1800 all`), sets the rating goal shown in the report. The default is 1500.
-
-Outputs land in `reports/out/` (`report.md`, `report.html`, `patterns.md`, `puzzles.pgn`, `puzzles.csv`) and `work/` (review cache, `critical_positions.jsonl`, `patterns.json`). Both are gitignored. `all` runs `review`, `extract`, `patterns`, `hints` and `report` in order; each is also a subcommand of its own.
+`all` analyses rapid games unless you pass `--time-class`. Each of its steps is also a subcommand of its own.
 
 ## Use it with an AI agent
 
-The repo ships an [AGENTS.md](AGENTS.md) that tells a coding agent (Claude Code, Codex and similar) how to set everything up. Give it your username and it takes it from there:
+One line installs the [skill](SKILL.md) into the folder where you start your agent:
 
-> Clone https://github.com/deven367/learning-chess, read AGENTS.md, and set it up for my chess.com account `<username>`.
+```bash
+# Claude Code
+curl -fsSL --create-dirs -o .claude/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md
+
+# Codex
+curl -fsSL --create-dirs -o .agents/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md
+```
+
+Then tell the agent your chess.com or lichess username. It clones the repo, runs `start` and reports your top three patterns. Without installing anything, this prompt does the same:
+
+> Set up https://github.com/deven367/learning-chess for my lichess account `<username>`: clone it, follow its SKILL.md, and show me my top three patterns.
 
 ## Weekly refresh
 
@@ -50,13 +71,13 @@ uv run chess-learning refresh
 
 One command that is cheap to repeat. It runs these steps in order and stops at the first failure:
 
-1. Fetch new chess.com games (incremental).
+1. Fetch new games from chess.com or lichess (incremental).
 2. Stockfish-review only the games without a cache entry.
 3. Recompute the recurring patterns.
 4. Rebuild the report.
 5. Publish the results to `web/dist`.
 
-To run it every Monday at 06:00 with a systemd user timer (the unit files assume the repo is at `~/projects/learning-chess`; edit them if yours is elsewhere):
+It analyses rapid games unless you pass `--time-class`; `start` prints the exact command to use. To run it every Monday at 06:00 with a systemd user timer (the unit files assume the repo is at `~/projects/learning-chess`; edit them if yours is elsewhere):
 
 ```bash
 uv sync
@@ -86,13 +107,14 @@ Keys: <kbd>H</kbd> hint, <kbd>Space</kbd> show answer, <kbd>S</kbd> skip, <kbd>E
 
 ```text
 chess_learning/   CLI and analysis code (review, extract, patterns, hints, report, refresh, web)
-scripts/          fetch_chesscom_games.py (stdlib-only, incremental), get_stockfish.sh
+scripts/          fetch_chesscom_games.py, fetch_lichess_games.py (stdlib-only, incremental), get_stockfish.sh
 deploy/systemd/   weekly refresh service and timer
 web/static/       study app (plain HTML/CSS/JS); web/tests/ holds its node tests and browser scripts
 reports/          HTML report template (outputs go to reports/out/)
 queen/            optional GPU LLM explanations (the author's cluster setup)
 tests/            pytest suite
-docs/             reference docs: patterns, refresh, study app; screenshots
+docs/             reference docs: patterns, refresh, study app; screenshots; index.html is the landing page
+SKILL.md          drop-in skill for coding agents; AGENTS.md has the rules for working on this repo
 data/, work/      fetched games and analysis caches (gitignored)
 ```
 
@@ -111,7 +133,9 @@ The README screenshots are regenerated with `web/tests/readme_shots.mjs`; its he
 
 ## Known limitations
 
-- Only chess.com accounts are supported. lichess games are not fetched; lichess appears only as a free place to practise puzzle themes.
+- The first lichess fetch downloads your whole history at about 20 games per second, so an account with tens of thousands of games takes a while. Later fetches only ask for new games.
+- `start` reviews your 500 most recent games, and `refresh` never reaches further back than the oldest reviewed game. Run `review` without `--last` to analyse your whole history.
+- One player per clone: the commands look for the only player under `data/`. Pass `--user` if you keep several.
 - `review` reuses cached games even when `--depth` or `--nodes` changes. Pass `--force` to re-analyse them.
 - `report` reads the existing `work/critical_positions.jsonl`. Re-run `extract` after changing filters.
 - `refresh` never runs `extract`, `hints` or `web build`, so the study app's position deck stays fixed.
@@ -120,4 +144,4 @@ The README screenshots are regenerated with `web/tests/readme_shots.mjs`; its he
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The code depends on [python-chess](https://github.com/niklasf/python-chess) and [Stockfish](https://stockfishchess.org/), both GPL-3.0; Stockfish is downloaded at setup, not bundled. Game data comes from chess.com's public API. This project is not affiliated with chess.com or lichess.
+MIT, see [LICENSE](LICENSE). The code depends on [python-chess](https://github.com/niklasf/python-chess) and [Stockfish](https://stockfishchess.org/), both GPL-3.0; Stockfish is downloaded at setup, not bundled. Game data comes from the public chess.com and lichess APIs. This project is not affiliated with chess.com or lichess.

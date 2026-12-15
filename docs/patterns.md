@@ -1,6 +1,6 @@
 # Recurring patterns
 
-`chess-learning patterns` finds the tactical motifs you keep missing or allowing, what they cost, whether that is improving, and what to practise on chess.com.
+`chess-learning patterns` finds the tactical motifs you keep missing or allowing, what they cost, whether that is improving, and what to practise. chess.com players get a chess.com puzzle theme where one exists and a lichess theme otherwise; lichess players (games fetched with `scripts/fetch_lichess_games.py`) get the lichess theme only.
 
 ```bash
 uv run chess-learning patterns                     # all reviewed rapid games -> work/patterns.json, reports/out/patterns.md

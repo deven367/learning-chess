@@ -920,7 +920,7 @@ def _monthly(items: list[dict], ctx: dict) -> list[dict]:
 
 
 def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_games: int = 6, window_days: int = WINDOW_DAYS,
-              as_of: int | None = None, n_examples: int = 5) -> dict:
+              as_of: int | None = None, n_examples: int = 5, site: str = "chesscom") -> dict:
     """Pure: finalized occurrences + reviewed games [{uuid, end_time, score}] -> pattern/context aggregates and totals."""
     as_of = as_of or max((g["end_time"] for g in games), default=int(time.time()))
     cut = as_of - window_days * 86400
@@ -962,7 +962,7 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
             "variants": dict(variants.most_common(6)),
             "monthly": _monthly(items, ctx),
             "examples": pick_examples(side_items, key, as_of, n_examples),
-            "practice": practice_block(PRACTICE[key], habit),
+            "practice": practice_block(PRACTICE[key], habit, site),
         })
     patterns.sort(key=lambda p: (-p["rank_score"], -p["games"], p["key"]))
     for i, p in enumerate(patterns, 1):
@@ -976,7 +976,7 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
         entry = {"key": key, "name": name, **st, "share_of_errors": round(len(items) / n_err, 4) if n_err else 0.0,
                  "monthly": _monthly(items, ctx)}
         if key.startswith("endgame_"):
-            entry["practice"] = practice_block(ENDGAME_PRACTICE, ENDGAME_PRACTICE["habits"][0])
+            entry["practice"] = practice_block(ENDGAME_PRACTICE, ENDGAME_PRACTICE["habits"][0], site)
         context.append(entry)
     tactical = sum(bool(o["missed"] or o["allowed"]) for o in occs)
     totals = {"games": len(games), "errors": n_err, "errors_per_game": round(n_err / len(games), 2) if games else 0.0,
@@ -990,10 +990,13 @@ def aggregate(occs: list[dict], games: list[dict], *, min_occ: int = 8, min_game
             "summary": summarize(patterns)}
 
 
-def practice_where(pr: dict) -> str:
+def practice_where(pr: dict, site: str = "chesscom") -> str:
     """One sentence on where to practise. Likely chess.com theme: use it, lichess is the free alternative; removed or no
-    theme: say so and point at the lichess theme (chess.com's rated Puzzles + the habit are the fallback there)."""
+    theme: say so and point at the lichess theme (chess.com's rated Puzzles + the habit are the fallback there).
+    A lichess player just gets the lichess theme."""
     cc, li = pr["chesscom"], pr["lichess"]
+    if site == "lichess":
+        return f"lichess Puzzles → {li['theme']}: {li['url']}"
     if cc["themes"]:
         return (f"chess.com Puzzles → Custom Puzzles → {' / '.join(cc['themes'])} "
                 f"(or free: lichess {li['theme']}, {li['url']})")
@@ -1002,19 +1005,21 @@ def practice_where(pr: dict) -> str:
             "on chess.com use rated Puzzles plus this pattern's habit")
 
 
-def practice_block(spec: dict, habit: str) -> dict:
+def practice_block(spec: dict, habit: str, site: str = "chesscom") -> dict:
     """The `practice` object of a pattern/context entry. chesscom_themes stays (flat) for older readers."""
     cc, li = spec["chesscom"], spec["lichess"]
     pr = {"chesscom": cc, "lichess": li, "chesscom_themes": cc["themes"], "chesscom_status": cc["status"],
           "lichess_theme": li["theme"], "lichess_url": li["url"], "habit": habit, "checklist": CHECKLIST}
-    pr["line"] = f"{practice_where(pr)}. Habit: {habit}"
+    pr["line"] = f"{practice_where(pr, site)}. Habit: {habit}"
     return pr
 
 
-def practice_display(pr: dict) -> tuple[str, str]:
+def practice_display(pr: dict, site: str = "chesscom") -> tuple[str, str]:
     """(ready-to-show string, link) for a dashboard widget: 'chess.com Puzzles → Custom → Fork' when chess.com has
     the theme (link: Custom Puzzles), else 'lichess.org/training/defensiveMove (chess.com removed its Defense theme)'."""
     cc, li = pr.get("chesscom") or {}, pr.get("lichess") or {}
+    if site == "lichess" and li:
+        return li["url"].removeprefix("https://"), li["url"]
     if cc.get("themes"):
         return f"chess.com Puzzles → Custom → {' / '.join(cc['themes'])}", CHESSCOM_PRACTICE_URL
     if not li:
@@ -1075,7 +1080,8 @@ def onepager(pj: dict, n_top: int = 3, n_more: int = 4) -> str:
     month = datetime.strptime(pj["as_of"], "%Y-%m-%d").strftime("%B %Y")
     top_keys = [s["key"] for s in pj["summary"]["top_repeated"]][:n_top]
     by_key = {p["key"]: p for p in pj["patterns"]}
-    md = [f"# Your top patterns to practice on chess.com this month ({month})", "",
+    site = pj.get("site", "chesscom")
+    md = [f"# Your top patterns to practice on {'lichess' if site == 'lichess' else 'chess.com'} this month ({month})", "",
           f"{pj['user']} · {pj['time_class']} · {t['games']} reviewed games · {t['errors']} {pj['params']['min_class']}s or worse "
           f"· as of {pj['as_of']}", "",
           f"{t['tactical_pct']:.0f}% of your errors match a tactical pattern below; {t['unclassified_pct']:.0f}% are unclassified "
@@ -1089,7 +1095,7 @@ def onepager(pj: dict, n_top: int = 3, n_more: int = 4) -> str:
                f"- **{p['occurrences']}×** in {p['games']} games (missed {p['missed']['occurrences']}, allowed "
                f"{p['allowed']['occurrences']}) · ~{p['points_per_100']:.1f} points lost per 100 games",
                f"- Last {pj['window_days']} days: {trend_text(p['trend'])}",
-               f"- **Practise:** {practice_where(p['practice'])}",
+               f"- **Practise:** {practice_where(p['practice'], site)}",
                f"- **Habit:** {p['practice']['habit']}"]
         for e in p["examples"][:2]:
             md.append(f"- {example_line(e)}")
@@ -1099,10 +1105,12 @@ def onepager(pj: dict, n_top: int = 3, n_more: int = 4) -> str:
         md += ["## Also worth watching", ""]
         for p in more:
             md.append(f"- **{p['name']}**: {p['occurrences']}× in {p['games']} games, ~{p['points_per_100']:.1f} pts/100 games, "
-                      f"{p['trend']['arrow']} {p['trend']['direction']}. {practice_where(p['practice'])}")
+                      f"{p['trend']['arrow']} {p['trend']['direction']}. {practice_where(p['practice'], site)}")
         md.append("")
-    md += ["## Every move", "", f"- {CHECKLIST}", "",
-           "_chess.com reworked its puzzle themes in Sept 2026 and removed several (Defense, Deflection, Clearance, Sacrifice, "
+    md += ["## Every move", "", f"- {CHECKLIST}", ""]
+    if site == "lichess":
+        return "\n".join(md + ["_Game links open the game: jump to the move number shown._", ""])
+    md += ["_chess.com reworked its puzzle themes in Sept 2026 and removed several (Defense, Deflection, Clearance, Sacrifice, "
            "Decoy, Interference). The remaining theme names could not be confirmed (the menu is client-rendered), so check "
            "them under Puzzles → Custom Puzzles; the lichess themes are free and need no account. "
            "Game links open the game: jump to the move number shown._", ""]
@@ -1141,10 +1149,11 @@ def run_patterns(user: str, games: list[GameRecord], work: Path, out: Path | Non
     threats, est = null_threats(candidates, work, threat_depth, engine_path, workers or os.cpu_count() or 1, max_engine, log)
     for o in occs:
         finalize(o, threats.get(o["id"]))
+    site = games[-1].site if games else "chesscom"
     agg = aggregate(occs, [{"uuid": g["uuid"], "end_time": g["end_time"], "score": g["score"]} for g in per_game],
-                    min_occ=min_occ, min_games=min_games, window_days=window_days)
+                    min_occ=min_occ, min_games=min_games, window_days=window_days, site=site)
     pj = {"schema_version": SCHEMA_VERSION, "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-          "user": user, "time_class": time_class,
+          "user": user, "site": site, "time_class": time_class,
           "params": {"min_class": min_class, "min_occ": min_occ, "min_games": min_games, "window_days": window_days,
                      "since": since, "threat_depth": threat_depth, "engine": engine_path is not None, "max_engine": max_engine},
           "engine": {"threat_candidates": len(candidates), **{k: round(v, 1) if isinstance(v, float) else v for k, v in est.items()}},

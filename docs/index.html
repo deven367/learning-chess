@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>learning-chess — Learn from your own games</title>
+  <meta name="description" content="Use Stockfish to find the tactics you miss or allow in your chess.com or lichess games. Get a ranked report and practise positions from your own games locally.">
+  <meta property="og:title" content="learning-chess — Learn from your own games">
+  <meta property="og:description" content="Turn your chess.com or lichess games into a local Stockfish report, a practice plan and puzzles from your own games.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://stilltrying.io/learning-chess/">
+  <meta property="og:image" content="https://stilltrying.io/learning-chess/screenshots/report.png">
+  <meta property="og:image:alt" content="A learning-chess report with the top five things to fix">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23154436'/%3E%3Cpath fill='%23d6efad' d='M5 5h7v7H5zm14 0h7v7h-7zm-7 7h7v7h-7zM5 19h7v7H5zm14 0h7v7h-7z'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f8f8f1;
+      --card: #fffefa;
+      --ink: #152e25;
+      --muted: #505f56;
+      --green: #246449;
+      --line: #d6dcd1;
+      --outline: #808d82;
+      --soft: #eef1e8;
+      --frame: #e7ecdf;
+      --selected: #20563f;
+      --on-selected: #fff;
+      --focus: #146548;
+      --error: #a32621;
+      --art: #143f30;
+      --etch: #9ebd8c;
+      --ivory: #fcf9e8;
+      --shade: #cbd9b3;
+      --glint: #8b9f51;
+      --shadow: 0 10px 28px #213e2910, 0 2px 4px #213e2905;
+      --serif: "Times New Roman", Times, serif;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --paper: #101b17;
+        --card: #192922;
+        --ink: #f1f3e6;
+        --muted: #bbc9bf;
+        --green: #b4db94;
+        --line: #3c5045;
+        --outline: #7e9687;
+        --soft: #23362d;
+        --frame: #2f4337;
+        --selected: #c6e99e;
+        --on-selected: #112b20;
+        --focus: #c6e99e;
+        --error: #ffaca5;
+        --art: #a3c995;
+        --etch: #30543d;
+        --ivory: #193c2e;
+        --shade: #446847;
+        --glint: #cde49b;
+        --shadow: 0 10px 28px #0002;
+      }
+    }
+    * { box-sizing: border-box; }
+    body, h1, h2, h3, p, pre, figure, ol { margin: 0; }
+    body {
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+      -webkit-text-size-adjust: 100%;
+    }
+    .wrap { width: min(1100px, 88%); margin-inline: auto; }
+    h1, h2 { font-family: var(--serif); font-weight: 400; line-height: 1.01; letter-spacing: -.048em; }
+    h2 { font-size: clamp(38px, 4vw, 52px); }
+    h3 { font-size: 21px; line-height: 1.25; letter-spacing: -.03em; }
+    p { color: var(--muted); text-wrap: pretty; }
+    a { color: var(--green); text-underline-offset: 3px; }
+    a:hover { text-decoration-thickness: 2px; }
+    button, input { font: inherit; color: inherit; }
+    button, summary, .choice { cursor: pointer; }
+    button { background: none; border: 0; padding: 0; }
+    button:disabled { cursor: not-allowed; }
+    :focus-visible, .choice:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 4px; }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+    .icon {
+      width: 19px;
+      height: 19px;
+      fill: none;
+      stroke: currentColor;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      stroke-width: 1.7;
+      flex: none;
+    }
+    .bar, .brand, nav, .github, .choice, .copy, summary, .privacy, .tabs, .toolrow, .preview-top {
+      display: flex;
+      align-items: center;
+    }
+    .bar { min-height: 80px; border-bottom: 1px solid var(--line); justify-content: space-between; }
+    .bar a, .brand { color: var(--ink); text-decoration: none; }
+    .brand { font-size: 22px; font-weight: 700; letter-spacing: -.055em; gap: 10px; }
+    .brand svg { width: 32px; height: 32px; color: var(--green); }
+    nav { gap: 32px; font-size: 15px; font-weight: 500; }
+    nav a:hover { color: var(--green); text-decoration: underline; }
+    .github { gap: 8px; border: 1px solid var(--outline); padding: 8px 14px; border-radius: 100px; font-weight: 600; }
+    .github .icon:last-child { width: 15px; height: 15px; }
+    .github:hover { background: var(--soft); text-decoration: none; }
+
+    .hero { display: grid; grid-template-columns: 54% 46%; align-items: center; padding: 36px 0 41px; }
+    h1 { font-size: clamp(64px, 7.15vw, 94px); line-height: .97; }
+    h1 em { color: var(--green); }
+    .hero p { margin-top: 23px; max-width: 53ch; font-size: clamp(17px, 1.55vw, 20px); line-height: 1.48; letter-spacing: -.015em; }
+    .artwork { width: 100%; display: block; align-self: center; }
+
+    #start {
+      display: grid;
+      grid-template-columns: 40% 60%;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+    }
+    .setup { padding: 12px clamp(24px, 3vw, 42px) 12px 16px; }
+    .setup h2 { font-size: 38px; margin-bottom: 21px; }
+    .sites { display: grid; grid-template-columns: repeat(2, 1fr); border-radius: 11px; background: var(--soft); padding: 4px; }
+    .choice { position: relative; justify-content: center; gap: 8px; font-size: 15px; font-weight: 600; }
+    .sites .choice { border-radius: 8px; min-height: 40px; }
+    .sites .choice:has(:checked) { background: var(--selected); color: var(--on-selected); }
+    .choice:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .choice:has(:checked) { text-decoration: none; }
+    .name-label { display: block; font-size: 14px; font-weight: 600; margin: 18px 0 6px; }
+    #username {
+      width: 100%;
+      height: 46px;
+      background: var(--card);
+      padding: 0 13px;
+      border: 1px solid var(--outline);
+      border-radius: 8px;
+    }
+    #username::placeholder { color: var(--muted); opacity: 1; }
+    #username[aria-invalid="true"] { border: 2px solid var(--error); }
+    #username[aria-invalid="true"] + #hint { color: var(--error); font-weight: 600; }
+    #hint, .privacy { color: var(--muted); font-size: 13px; line-height: 1.4; }
+    #hint { margin: 7px 0 13px; }
+    .privacy { gap: 6px; }
+    .privacy .icon { width: 15px; height: 15px; }
+    .preview {
+      --focus: #d3f4ad;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: #122f26;
+      color: #f4f7ed;
+      padding: 18px clamp(20px, 2.4vw, 32px) 24px;
+      border-radius: 14px;
+    }
+    @media (prefers-color-scheme: dark) {
+      .preview { background: #0b1e18; box-shadow: 0 0 0 1px var(--line); }
+    }
+    .preview-top { justify-content: space-between; border-bottom: 1px solid #426053; gap: 12px; padding-bottom: 14px; }
+    .tabs { gap: clamp(18px, 2.4vw, 34px); }
+    .tabs .choice { color: #bdcec3; min-height: 42px; }
+    .tabs .choice:has(:checked) { color: #d0f3ab; }
+    .tabs .choice:has(:checked)::after { content: ""; position: absolute; inset: auto 0 -15px; height: 3px; background: currentColor; }
+    .copy {
+      justify-content: center;
+      gap: 7px;
+      background: var(--selected);
+      color: var(--on-selected);
+      font-size: 14px;
+      font-weight: 600;
+      min-width: 100px;
+      min-height: 42px;
+      border-radius: 8px;
+    }
+    .copy:hover:not(:disabled) { filter: brightness(1.12); }
+    .preview .copy { color: #142e24; background: #cdf4a3; }
+    .preview .copy:disabled { background: #b0c9a4; }
+    code, pre { font-family: var(--mono); overflow-wrap: anywhere; }
+    code { font-size: .88em; }
+    pre { white-space: pre-wrap; font-size: 14px; line-height: 1.65; }
+    #output { font-size: clamp(15px, 1.32vw, 17px); line-height: 1.65; margin: 24px 0; flex: 1; }
+    #account { color: #d0f3ab; }
+    #instructions { color: #c7d6cd; font-size: 14px; }
+    #feedback:not(.visually-hidden):not(:empty) {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: max-content;
+      max-width: 90%;
+      background: var(--ink);
+      color: var(--card);
+      border-radius: 8px;
+      padding: 10px 18px;
+      box-shadow: var(--shadow);
+    }
+    .extras { margin-top: 12px; }
+    details { border-bottom: 1px solid var(--line); }
+    summary { padding: 16px 6px; gap: 11px; list-style: none; font-size: 15px; font-weight: 600; }
+    summary::-webkit-details-marker { display: none; }
+    summary:hover { color: var(--green); }
+    summary .icon { color: var(--green); width: 21px; height: 21px; }
+    summary .plus { margin-left: auto; }
+    details[open] .plus { transform: rotate(45deg); }
+    .extras p { font-size: 15px; margin: 0 6px 18px; }
+    .toolrow { background: var(--soft); padding: 16px; gap: 18px; border-radius: 12px; margin-bottom: 16px; }
+    .toolrow h3 { font-size: 16px; flex: 0 0 105px; }
+    .toolrow pre { flex: 1; min-width: 0; }
+
+    .section { margin-top: clamp(64px, 7vw, 94px); scroll-margin-top: 24px; }
+    .section h2 { margin-bottom: 36px; }
+    .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 44px 32px; }
+    .gallery figure { min-width: 0; }
+    .shots {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5%;
+      aspect-ratio: 1.45;
+      padding: 5%;
+      border-radius: 16px;
+      background: var(--frame);
+    }
+    .shots a { display: block; width: 100%; border-radius: 8px; cursor: zoom-in; }
+    .shots img { width: 100%; height: auto; display: block; box-shadow: 0 5px 14px #132d201a; border-radius: inherit; }
+    .shots a:hover img { box-shadow: 0 6px 20px #132d2038; }
+    .phones a { width: 29%; border-radius: 12px; border: 3px solid #273a32; background: #273a32; }
+    .phones img { border-radius: 9px; }
+    figcaption { margin-top: 20px; }
+    figcaption p { margin-top: 8px; max-width: 55ch; }
+    .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px; padding: 0; list-style: none; }
+    .steps li { border-top: 1px solid var(--line); padding-top: 20px; }
+    .steps h3 { margin-bottom: 10px; }
+    .steps span { color: var(--green); font: italic 24px var(--serif); margin-right: 10px; }
+    .commands { background: var(--soft); margin-top: 30px; padding: 20px 24px; border-radius: 12px; }
+    .commands code { color: var(--ink); }
+    .commands p + p { margin-top: 8px; }
+    footer { margin: 72px auto 0; border-top: 1px solid var(--line); padding: 28px 0 40px; }
+    .foot { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 14px; font-size: 14px; }
+    .foot a { font-weight: 600; }
+    .foot p + p { margin-top: 4px; }
+    @media (max-width: 1000px) {
+      .wrap { width: 92%; }
+      .setup { padding-left: 6px; padding-right: 20px; }
+      .tabs .icon { display: none; }
+      .steps { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 820px) {
+      .bar { min-height: 68px; }
+      nav { gap: 18px; }
+      .hero { grid-template-columns: 60% 40%; padding: 32px 0; }
+      h1 { font-size: 7.9vw; }
+      .hero p { font-size: 16px; margin-top: 16px; }
+      #start { grid-template-columns: 1fr; gap: 20px; }
+      .setup { padding: 6px; display: grid; grid-template-columns: 1fr 1fr; gap: 0 18px; align-items: center; }
+      .setup h2 { grid-column: span 2; margin-bottom: 12px; }
+      .name-label { grid-column: 2; margin: 0 0 6px; }
+      #username { grid-column: 2; grid-row: 3; }
+      .sites { grid-column: 1; grid-row: 3; }
+      #hint { grid-column: 2; grid-row: 4; margin-bottom: 0; }
+      .privacy { grid-column: 1; grid-row: 4; margin-top: 7px; }
+      .tabs .icon { display: block; }
+      .gallery { gap: 32px 18px; }
+      .toolrow { display: grid; grid-template-columns: 1fr auto; gap: 12px; }
+      .toolrow pre { grid-column: span 2; grid-row: 2; }
+    }
+    @media (max-width: 650px) {
+      .wrap { width: calc(100% - 36px); }
+      nav a:not(.github) { display: none; }
+      .brand { font-size: 19px; gap: 7px; }
+      .brand svg { width: 27px; height: 27px; }
+      .github { font-size: 13px; padding: 7px 11px; gap: 6px; }
+      .hero { grid-template-columns: 61% 39%; gap: 0; padding: 32px 0 26px; }
+      .intro { display: contents; }
+      h1 { font-size: 9.1vw; line-height: 1.04; }
+      .artwork { grid-column: 2; grid-row: 1; width: 114%; margin-left: -9%; }
+      .hero p { grid-column: span 2; margin-top: 14px; }
+      #start { padding: 12px; gap: 16px; border-radius: 17px; }
+      .setup { display: block; padding: 6px 5px 0; }
+      .setup h2 { font-size: 32px; margin-bottom: 16px; }
+      .name-label { margin-top: 14px; }
+      #hint, .privacy { margin-top: 7px; }
+      .preview { padding: 10px 15px 16px; border-radius: 10px; }
+      .tabs { gap: 18px; }
+      .tabs .choice { font-size: 14px; }
+      .tabs .icon { display: none; }
+      .preview-top { padding-bottom: 6px; }
+      .tabs .choice:has(:checked)::after { bottom: -7px; }
+      #output { font-size: 14px; line-height: 1.55; margin: 17px 0; }
+      #instructions { font-size: 13px; }
+      .preview .copy { min-width: 72px; min-height: 36px; font-size: 13px; gap: 4px; }
+      .preview .copy .icon { width: 15px; }
+      .gallery, .steps { grid-template-columns: 1fr; }
+      .steps { gap: 18px; }
+      .steps li { padding-top: 14px; }
+      .steps h3 { margin-bottom: 6px; }
+      .section h2 { margin-bottom: 24px; }
+      .shots { padding: 3.5%; border-radius: 12px; }
+      figcaption { margin-top: 14px; }
+      .phones { aspect-ratio: auto; padding: 6% 3%; }
+      .phones a { width: 42%; max-width: 180px; }
+      .commands { padding: 16px; }
+      footer { margin-top: 48px; }
+    }
+    @media (max-width: 430px) {
+      .tabs { gap: 12px; }
+      .tabs .choice { font-size: 13px; }
+      .preview-top { gap: 4px; }
+      .preview .copy { min-width: 60px; }
+      .preview .copy .icon { display: none; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .copy, .shots img { transition: filter .15s, box-shadow .15s; }
+    }
+    @media (forced-colors: active) {
+      .choice:has(:checked) { outline: 2px solid Highlight; outline-offset: -3px; }
+    }
+  </style>
+</head>
+<body>
+  <svg class="visually-hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="copy-icon" viewBox="0 0 24 24">
+      <rect x="8" y="8" width="13" height="13" rx="2"/>
+      <path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/>
+    </symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="mark" viewBox="0 0 30 30">
+      <path fill="currentColor" d="M0 0h10v10H0zm20 0h10v10H20zm-10 10h10v10H10zM0 20h10v10H0zm20 0h10v10H20z"/>
+    </symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+  </svg>
+  <header class="wrap bar">
+    <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg>learning-chess</a>
+    <nav aria-label="Main">
+      <a href="#results">What you get</a>
+      <a href="#how">How it works</a>
+      <a class="github" href="https://github.com/deven367/learning-chess">
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+          <path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.7-1.3-1.7-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.8 2.7 1.3 3.4 1 .1-.7.4-1.2.7-1.5-2.6-.3-5.4-1.3-5.4-5.8 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.2-3.1 0 0 1-.4 3.2 1.2a11 11 0 0 1 5.9 0c2.2-1.6 3.2-1.2 3.2-1.2.7 1.6.3 2.8.2 3.1.7.8 1.2 1.9 1.2 3.2 0 4.5-2.8 5.5-5.4 5.8.4.4.8 1.1.8 2.2v3.1c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/>
+        </svg>
+        GitHub
+        <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></svg>
+      </a>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <div class="intro">
+        <h1>Learn from your<br><em>own games.</em></h1>
+        <p>A local Stockfish review of your chess.com or lichess games shows which tactics cost you points and what to practise next.</p>
+      </div>
+      <!-- An engraved knight, rook and pawn on a board drawn in perspective. -->
+      <svg class="artwork" aria-hidden="true" viewBox="0 0 500 314" fill="var(--art)">
+        <defs>
+          <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(32)">
+            <path stroke="var(--art)" stroke-width="1.25" d="M0 0V5"/>
+          </pattern>
+          <pattern id="lines" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(50)">
+            <path stroke="var(--etch)" stroke-width="1.7" d="M0 0V4"/>
+          </pattern>
+          <radialGradient id="fade">
+            <stop offset=".5" stop-color="white"/>
+            <stop offset="1" stop-color="white" stop-opacity="0"/>
+          </radialGradient>
+          <mask id="edges"><ellipse cx="250" cy="242" rx="249" ry="72" fill="url(#fade)"/></mask>
+          <path id="glint" d="M0-20C2-4 3-2 15 0 3 2 2 4 0 20-2 4-3 2-15 0-3-2-2-4 0-20Z"/>
+        </defs>
+        <g mask="url(#edges)">
+          <path fill="var(--shade)" d="M0 180H500V314H0Z"/>
+          <g fill="var(--paper)">
+            <path d="M40 180H87L78 200H28ZM134 180H181L177 200H128ZM228 180H275L276 200H227ZM322 180H369L375 200H326ZM416 180H463L476 200H425Z"/>
+            <path d="M78 200H128L121 222H68ZM177 200H227L226 222H173ZM276 200H326L331 222H278ZM375 200H425L436 222H383Z"/>
+            <path d="M14 222H68L56 248H0ZM121 222H173L168 248H112ZM226 222H278L280 248H224ZM331 222H383L392 248H336ZM436 222H490L506 248H448Z"/>
+            <path d="M56 248H112L102 278H42ZM168 248H224L222 278H162ZM280 248H336L342 278H282ZM392 248H448L462 278H402Z"/>
+            <path d="M0 278H42L26 314H0ZM102 278H162L155 314H90ZM222 278H282L285 314H220ZM342 278H402L414 314H349ZM462 278H500V314H479Z"/>
+          </g>
+        </g>
+        <g fill="var(--glint)">
+          <use href="#glint" transform="translate(107 90) scale(.87)"/>
+          <use href="#glint" transform="translate(129 72) scale(.38)"/>
+          <use href="#glint" transform="translate(331 50) scale(.56)"/>
+          <use href="#glint" transform="translate(444 164) scale(.67)"/>
+        </g>
+        <g opacity=".29" fill="#183726">
+          <ellipse cx="397" cy="236" rx="70" ry="10"/>
+          <ellipse cx="252" cy="265" rx="105" ry="13"/>
+          <ellipse cx="104" cy="260" rx="58" ry="9"/>
+        </g>
+        <g stroke="var(--art)" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.5">
+          <!-- Rook -->
+          <g transform="translate(14)">
+            <g fill="var(--ivory)">
+              <path d="M307 92H327V108H344V92H365V108H382V92H402V122L391 136H318L307 122Z"/>
+              <path d="M327 139H382Q378 178 392 199H317Q331 178 327 139Z"/>
+              <rect x="316" y="132" width="77" height="11" rx="5"/>
+              <path d="M319 199H390C405 210 407 215 407 230L403 236H306L302 230C302 215 304 210 319 199Z"/>
+              <rect x="313" y="194" width="83" height="11" rx="5"/>
+            </g>
+            <g stroke="none">
+              <path fill="var(--shade)" d="M360 110H397L391 129H357ZM355 146H381Q379 176 387 192H351ZM357 206H391Q403 215 404 228H352Z"/>
+              <path fill="url(#hatch)" d="M339 110H400V122L392 130H335ZM344 146H381Q379 176 388 193H335ZM338 206H391L404 229H330Z"/>
+              <path d="M388 94H401V121L391 134H377L387 120ZM371 142H382Q378 171 390 194H376Q368 171 371 142ZM379 205H391L405 219V230H396Q394 215 379 205Z"/>
+            </g>
+            <path fill="none" stroke-width="2" d="M308 121H400M325 147H380M303 225H405M335 154Q335 176 328 188M380 138H391M379 200H395"/>
+            <path d="M304 230H405V234H304Z"/>
+          </g>
+          <!-- Knight -->
+          <path d="M174 223C184 183 228 174 224 130Q208 146 184 145L157 162Q150 165 143 159L129 146Q125 141 129 135L171 80L167 72Q175 57 195 50L191 22Q204 26 217 43L234 21L235 43C300 54 323 125 289 220Z"/>
+          <path fill="var(--etch)" stroke="none" d="M199 50 196 32 211 47ZM220 49 231 31 230 46ZM173 75Q193 54 214 54Q195 58 181 76L183 83L134 139L175 80ZM133 145 146 157 155 157 181 139Q216 141 233 112Q228 134 252 155Q233 149 229 142Q230 171 207 191L222 184L187 214Q190 202 206 183Q223 166 222 136Q208 149 184 147L157 163L145 162Z"/>
+          <path d="M213 67Q185 67 177 89L191 89Z"/>
+          <path stroke="none" fill="var(--ivory)" d="M183 86Q191 76 205 76Q195 91 183 86Z"/>
+          <circle cx="193" cy="81" r="3" stroke="none"/>
+          <path fill="var(--etch)" stroke="none" d="M148 137Q149 126 158 126Q158 135 148 137ZM142 149L169 138L146 153Z"/>
+          <path fill="url(#lines)" stroke="none" d="M166 133 196 93 229 79 208 110 220 105Q205 134 166 133ZM197 213Q257 178 259 153L267 219Z"/>
+          <g stroke="var(--etch)" fill="none" stroke-width="2">
+            <path d="M221 53Q257 60 267 98T264 209M236 51Q286 66 282 148M249 51Q296 73 296 135M261 57Q304 89 300 143M274 75Q304 113 282 205M281 143Q277 191 270 211M289 153L277 212"/>
+            <path d="M233 74Q213 94 230 104Q241 110 236 118M235 131Q246 142 257 143M241 126Q249 135 257 135M245 121L256 128M205 125Q193 132 182 131M170 112L182 94"/>
+          </g>
+          <path fill="none" stroke="var(--ivory)" stroke-width="2" d="M224 57Q271 78 261 155M192 61L176 75M158 105L135 135M197 201Q218 183 224 165"/>
+          <path d="M173 226H291C313 238 315 249 315 260L309 266H155L149 260C149 249 152 238 173 226Z"/>
+          <rect x="166" y="215" width="133" height="14" rx="7"/>
+          <path fill="url(#lines)" stroke="none" d="M177 231H295L309 252H158ZM183 218H293V226H179Z"/>
+          <path stroke="var(--etch)" stroke-width="2.5" fill="none" d="M177 218H291M174 227H289M155 254H308M156 260H307M185 234Q170 237 164 249"/>
+          <path stroke="var(--ivory)" fill="none" d="M171 220H193M180 233Q165 237 159 247M157 254H186"/>
+          <!-- Pawn -->
+          <g transform="translate(-17)">
+            <g fill="var(--ivory)">
+              <path d="M91 194Q93 220 75 235Q65 240 65 254L69 259H146L150 254Q150 240 140 235Q122 220 124 194Z"/>
+              <circle cx="107.5" cy="169" r="25"/>
+              <rect x="84" y="190" width="47" height="10" rx="5"/>
+              <rect x="76" y="230" width="63" height="10" rx="5"/>
+            </g>
+            <g stroke="none">
+              <path fill="var(--shade)" d="M113 147Q128 177 94 188Q115 198 130 179Q136 155 113 147ZM106 201H123Q123 217 133 229H97ZM101 242H139L148 254H89Z"/>
+              <path fill="url(#hatch)" d="M110 147Q122 176 89 183Q108 198 125 185Q145 158 110 147ZM100 201H123Q123 217 133 229H93ZM91 242H139L148 254H79Z"/>
+              <path d="M128 161Q131 182 107 189L121 190Q137 177 128 161ZM116 201H124Q123 218 135 230H123Q115 218 116 201ZM130 240H140L148 253H141Q139 245 130 240Z"/>
+            </g>
+            <path stroke-width="2" fill="none" d="M90 165Q92 156 101 153M110 195H128M114 235H137M66 253H149M72 257H145"/>
+          </g>
+        </g>
+      </svg>
+    </div>
+
+    <section id="start" aria-labelledby="get-started">
+      <div class="setup">
+        <h2 id="get-started">Get started</h2>
+        <div class="sites" role="radiogroup" aria-label="Chess site">
+          <label class="choice">
+            <input class="visually-hidden" type="radio" name="site" value="chess.com" checked>
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <circle cx="12" cy="6" r="4" fill="currentColor"/>
+              <path fill="currentColor" d="M10 10Q10 15 6 18H18Q14 15 14 10ZM5 19H19V21H5Z"/>
+              <path d="M8 11H16"/>
+            </svg>
+            chess.com
+          </label>
+          <label class="choice">
+            <input class="visually-hidden" type="radio" name="site" value="lichess">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M6 21H21M7 18Q8 15 12 13L13 10L7 14L3 11L8 5L8 2L12 4Q21 4 20 18Z"/>
+              <path d="M9.5 7H10"/>
+            </svg>
+            lichess
+          </label>
+        </div>
+        <label class="name-label" for="username">Username</label>
+        <input id="username" type="text" placeholder="Enter your username" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="hint privacy">
+        <p id="hint" aria-live="polite">Use 2–30 characters from A–Z, a–z, 0–9, _ or -</p>
+        <p class="privacy" id="privacy">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+          Your username isn’t sent or saved here.
+        </p>
+      </div>
+      <div class="preview">
+        <div class="preview-top">
+          <div class="tabs" role="radiogroup" aria-label="Setup method">
+            <label class="choice">
+              <input class="visually-hidden" type="radio" name="mode" value="agent" checked>
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 18 3 21V6Q3 3 6 3H18Q21 3 21 6V15Q21 18 18 18Z"/><path d="M8 9H16M8 13H13"/></svg>
+              Agent prompt
+            </label>
+            <label class="choice">
+              <input class="visually-hidden" type="radio" name="mode" value="cli">
+              <svg class="icon" aria-hidden="true"><use href="#terminal"/></svg>
+              CLI commands
+            </label>
+          </div>
+          <button class="copy" data-copy="output" disabled>
+            <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span>
+          </button>
+        </div>
+        <pre id="output" aria-label="Setup preview"></pre>
+        <p id="instructions"></p>
+        <noscript>Enable JavaScript to build and copy your setup instructions.</noscript>
+      </div>
+    </section>
+
+    <div class="extras">
+      <details id="requirements">
+        <summary>
+          <svg class="icon" aria-hidden="true"><use href="#terminal"/></svg>
+          What you need to run it
+          <svg class="icon plus" aria-hidden="true"><use href="#plus"/></svg>
+        </summary>
+        <p>Install Git and <a href="https://docs.astral.sh/uv/">uv</a>. On Linux x86-64, <code>start</code> downloads Stockfish if needed. On other systems, install Stockfish first with <code>brew install stockfish</code> on macOS or <code>sudo apt install stockfish</code> on Debian or Ubuntu.</p>
+      </details>
+      <details>
+        <summary>
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3V15L7 10M12 15L17 10M4 15V20H20V15"/></svg>
+          Claude Code and Codex skill setup
+          <svg class="icon plus" aria-hidden="true"><use href="#plus"/></svg>
+        </summary>
+        <p>To reuse the skill, run the command for your agent from the root of your workspace.</p>
+        <div class="toolrow">
+          <h3>Claude Code</h3>
+          <pre id="claude">curl -fsSL --create-dirs -o .claude/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md</pre>
+          <button class="copy" data-copy="claude" aria-label="Copy Claude Code install command">
+            <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span>
+          </button>
+        </div>
+        <div class="toolrow">
+          <h3>Codex</h3>
+          <pre id="codex">curl -fsSL --create-dirs -o .agents/skills/learning-chess/SKILL.md https://raw.githubusercontent.com/deven367/learning-chess/main/SKILL.md</pre>
+          <button class="copy" data-copy="codex" aria-label="Copy Codex install command">
+            <svg class="icon" aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span>
+          </button>
+        </div>
+      </details>
+    </div>
+    <div role="status" id="feedback"></div>
+
+    <section class="section" id="results" aria-labelledby="results-title">
+      <h2 id="results-title">What you get</h2>
+      <div class="gallery">
+        <figure>
+          <div class="shots">
+            <a href="screenshots/report.png">
+              <img src="screenshots/report.png" width="1600" height="979" loading="lazy" alt="Example HTML report ranking five areas to improve, starting with middlegame calculation">
+            </a>
+          </div>
+          <figcaption>
+            <h3>Your top 5 things to fix</h3>
+            <p>Open <code>reports/out/report.html</code> to see which mistakes cost you the most points per 100 games and what to do about each one.</p>
+          </figcaption>
+        </figure>
+        <figure>
+          <div class="shots">
+            <a href="screenshots/study-dashboard.png">
+              <img src="screenshots/study-dashboard.png" width="1600" height="1000" loading="lazy" alt="Study dashboard with a rating chart, a goal and mistakes by game phase">
+            </a>
+          </div>
+          <figcaption>
+            <h3>A local study app</h3>
+            <p>Track your rating on the dashboard, browse critical positions and replay the moves that led to them in the game viewer.</p>
+          </figcaption>
+        </figure>
+        <figure>
+          <div class="shots">
+            <a href="screenshots/study-trainer.png">
+              <img src="screenshots/study-trainer.png" width="1600" height="1000" loading="lazy" alt="Spaced-repetition trainer showing a position with White in check and two hints revealed">
+            </a>
+          </div>
+          <figcaption>
+            <h3>Puzzles from your games</h3>
+            <p>Try the move again with progressive hints and spaced repetition. You can also import the PGN into a chess app or the CSV into Anki.</p>
+          </figcaption>
+        </figure>
+        <figure>
+          <div class="shots phones">
+            <a href="screenshots/patterns-phone.png">
+              <img src="screenshots/patterns-phone.png" width="824" height="1830" loading="lazy" alt="Monthly practice plan on a phone showing a missed threat, a practice theme and a habit">
+            </a>
+            <a href="screenshots/study-phone.png">
+              <img src="screenshots/study-phone.png" width="824" height="1830" loading="lazy" alt="Phone trainer with the board above the hints and answer controls">
+            </a>
+          </div>
+          <figcaption>
+            <h3>This month’s practice plan</h3>
+            <p>Keep a one-page list of your top patterns on your phone. Each comes with a puzzle theme to practise and one habit to try over the board.</p>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="how" aria-labelledby="how-title">
+      <h2 id="how-title">How it works</h2>
+      <ol class="steps">
+        <li>
+          <h3><span aria-hidden="true">01</span>Fetch</h3>
+          <p>Run <code>start</code> to fetch your games from chess.com or lichess and find the time class you play most.</p>
+        </li>
+        <li>
+          <h3><span aria-hidden="true">02</span>Review</h3>
+          <p>Stockfish checks every position in your latest 500 games in that class and decides which moves count as mistakes.</p>
+        </li>
+        <li>
+          <h3><span aria-hidden="true">03</span>Find patterns</h3>
+          <p>See the forks, pins, hanging pieces and other tactics you miss or allow, ranked by points lost per 100 games.</p>
+        </li>
+        <li>
+          <h3><span aria-hidden="true">04</span>Practise</h3>
+          <p>Work through your own positions or follow a theme to practise similar puzzles on chess.com or lichess.</p>
+        </li>
+      </ol>
+      <div class="commands">
+        <p>Run <code>uv run chess-learning web serve</code> to open the study app.</p>
+        <p>After you play more games, run <code>uv run chess-learning refresh</code> to fetch and review only the new ones.</p>
+        <p>If <code>start</code> prints a <code>--time-class</code> flag, include it in both commands.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <div class="foot">
+      <div>
+        <p>learning-chess runs locally and depends on <a href="https://github.com/niklasf/python-chess">python-chess</a> and <a href="https://stockfishchess.org/">Stockfish</a>.</p>
+        <p>This project has no affiliation with chess.com or lichess.</p>
+      </div>
+      <a href="https://github.com/deven367/learning-chess/blob/main/LICENSE">MIT licence</a>
+      <a href="https://github.com/deven367/learning-chess">GitHub</a>
+      <a href="#start">Get started ↑</a>
+    </div>
+  </footer>
+
+  <script>
+    const repoBase = 'https://github.com/deven367/';
+    const repoName = 'learning-chess';
+    const username = document.getElementById('username');
+    const hint = document.getElementById('hint');
+    const output = document.getElementById('output');
+    const instructions = document.getElementById('instructions');
+    const copySetup = document.querySelector('[data-copy="output"]');
+    const feedback = document.getElementById('feedback');
+    const timers = new Map();
+
+    function resetCopy(button) {
+      clearTimeout(timers.get(button));
+      button.querySelector('span').textContent = 'Copy';
+      feedback.textContent = '';
+    }
+
+    function render() {
+      const site = document.querySelector('[name="site"]:checked').value;
+      const cli = document.querySelector('[name="mode"]:checked').value === 'cli';
+      const name = username.value;
+      const valid = /^[A-Za-z0-9_-]{2,30}$/.test(name);
+      const invalid = name.length > 0 && !valid;
+      username.setAttribute('aria-invalid', String(invalid));
+      hint.textContent = valid ? 'Ready to copy.' : 'Use 2–30 characters from A–Z, a–z, 0–9, _ or -';
+      resetCopy(copySetup);
+      copySetup.disabled = !valid;
+
+      const account = document.createElement('span');
+      account.id = 'account';
+      account.textContent = valid ? name : '<username>';
+      if (cli) {
+        output.replaceChildren(
+          'git clone ' + repoBase, document.createElement('wbr'), repoName + ' && cd learning-chess\nuv sync\nuv run chess-learning start ',
+          account, site === 'lichess' ? ' --site lichess' : ''
+        );
+        instructions.textContent = 'Run these commands in a terminal with Git and uv installed.';
+      } else {
+        output.replaceChildren(
+          'Set up ' + repoBase, document.createElement('wbr'), repoName + ' for my ' + site + ' account ',
+          account, ': clone it, follow its SKILL.md, and show me my top three patterns.'
+        );
+        instructions.textContent = 'Paste this into Claude Code, Codex or another coding agent.';
+      }
+    }
+
+    async function copy(button) {
+      const source = document.getElementById(button.dataset.copy);
+      const text = source.textContent;
+      resetCopy(button);
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        // Local files and restricted browsers may lack clipboard access.
+        if (source.textContent !== text) return;
+        const selection = window.getSelection();
+        selection.selectAllChildren(source);
+        try { copied = document.execCommand('copy'); } catch {}
+        if (copied) selection.removeAllRanges();
+      }
+      if (source.textContent !== text) return;
+      button.querySelector('span').textContent = copied ? 'Copied' : 'Copy';
+      feedback.classList.toggle('visually-hidden', copied);
+      feedback.textContent = copied ? 'Copied to clipboard.' : 'Text selected. Use your device’s copy command.';
+      timers.set(button, setTimeout(() => resetCopy(button), 2400));
+    }
+
+    username.addEventListener('input', render);
+    document.querySelectorAll('input[type="radio"]').forEach(input => input.addEventListener('change', render));
+    document.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', () => copy(button)));
+    render();
+  </script>
+</body>
+</html>

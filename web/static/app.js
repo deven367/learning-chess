@@ -474,7 +474,7 @@ async function mountStudy(slot, summary, opts = {}) {
     const P = $(".panel", root);
     const ctx = `<p class="muted small">${esc(d.opening)} · ${esc(d.date)} · you ${d.rating} vs ${d.opponent_rating} · move ${d.move_number} · ${esc(d.phase)} · clock ${clock(d.clock_seconds)}</p>`;
     const tags = d.tags.filter((t) => t !== d.phase).map((t) => `<span class="chip">${esc(tagLabel(t))}</span>`).join("");
-    const links = `<p class="small"><a href="#/game/${encodeURIComponent(d.uuid)}?ply=${d.ply}">Open in game viewer</a> · <a href="${esc(d.game_url)}" target="_blank" rel="noopener">chess.com game ↗</a></p>`;
+    const links = `<p class="small"><a href="#/game/${encodeURIComponent(d.uuid)}?ply=${d.ply}">Open in game viewer</a> · <a href="${esc(d.game_url)}" target="_blank" rel="noopener">${d.game_url.includes("lichess.org") ? "lichess" : "chess.com"} game ↗</a></p>`;
     if (!st.revealed) {
       // no eval / win chance / classification before the answer: they give it away
       const wrongNote = st.wrong ? `<div class="banner neutral">Not quite — try again.${st.wrong === d.played_uci ? ` ${esc(san(st.wrong))} is what you played in the game.` : ""} <span class="small">One more try, or show the answer.</span></div>` : "";

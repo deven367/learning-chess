@@ -1,4 +1,5 @@
-"""Load chess.com monthly archive files (raw Published-Data API JSON) into GameRecords."""
+"""Load monthly archive files into GameRecords: chess.com's Published-Data API JSON, or lichess games that
+scripts/fetch_lichess_games.py saved in the same shape."""
 
 from __future__ import annotations
 
@@ -66,6 +67,11 @@ class GameRecord:
     eco_url: str
     initial_fen: str
     pgn: str = field(repr=False)
+
+    @property
+    def site(self) -> str:
+        """'lichess' or 'chesscom', from the game URL."""
+        return "lichess" if "lichess.org" in self.url else "chesscom"
 
     @property
     def date(self) -> str:
