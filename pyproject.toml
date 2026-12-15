@@ -1,6 +1,6 @@
 [project]
 name = "unblunder"
-version = "0.2.0"
+version = "0.2.1"
 description = "Find recurring tactical mistakes in Chess.com and Lichess games with Stockfish"
 readme = "README.md"
 license = "MIT"

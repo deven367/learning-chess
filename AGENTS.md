@@ -13,7 +13,7 @@ When someone asks you to set this up or to analyze their games, follow [SKILL.md
 1. You need their username and the site (chess.com or lichess). Ask only for what they have not told you; never guess.
 2. With `uv` installed, run `uvx unblunder start <username>` (add `--site lichess` for lichess); no clone needed, and outputs land in the current folder. Inside a clone, run `uv sync`, then `uv run unblunder start <username>`. If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`. The command fetches the games, picks their most-played time class, reviews the 500 most recent games and writes the report. Let it finish. The review cache makes later runs cheap.
 3. Tell them their top three patterns from `reports/out/patterns.md`, point them at `reports/out/report.html`, and offer the `study app` command that `start` prints.
-4. Later updates: the `later` command that `start` prints (`uv run unblunder refresh` in a clone, `uvx unblunder refresh` outside one).
+4. For later updates, use the `later` command that `start` prints.
 
 ## Rules
 
@@ -25,7 +25,7 @@ When someone asks you to set this up or to analyze their games, follow [SKILL.md
 - Both fetchers are stdlib-only and the package depends only on `chess`. Do not add runtime dependencies without a clear reason.
 - `queen/` is the author's cluster-specific setup. The main pipeline must keep working without it.
 - lichess games are stored in chess.com's game shape (`scripts/fetch_lichess_games.py:convert`), so nothing downstream branches on the site except the practice wording. Keep it that way.
-- `SKILL.md`, the README quick start and the builder in `docs/index.html` show the same commands (`uvx unblunder start <username>`; `uv run unblunder …` in a clone). Change them together. `cli.py`'s printed `uv run` commands are pinned by `tests/test_lichess.py`.
+- Keep the quick-start commands in `SKILL.md`, the README and the builder in `docs/index.html` in sync. `cli.py` detects the launch mode and prints follow-up commands with `uv run unblunder` for a clone, `uvx unblunder` for an ephemeral launch, or `unblunder` for a persistent install.
 
 ## Map
 

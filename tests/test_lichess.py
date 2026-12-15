@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from unblunder import cli
 from unblunder import patterns as P
 from unblunder import refresh as rf
 from unblunder import report
@@ -184,7 +185,8 @@ def _stockfish():
         return None
 
 
-def test_start_runs_everything_and_refresh_stays_inside_the_reviewed_window(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("command", ["uv run unblunder", "uvx unblunder"], ids=["checkout", "uvx"])
+def test_start_runs_everything_and_refresh_stays_inside_the_reviewed_window(tmp_path, monkeypatch, capsys, command):
     sf = _stockfish()
     if not sf:
         pytest.skip("no Stockfish binary (run scripts/get_stockfish.sh)")
@@ -198,13 +200,16 @@ def test_start_runs_everything_and_refresh_stays_inside_the_reviewed_window(tmp_
 
     monkeypatch.setattr(rf, "fetch_games", fake_fetch)
     monkeypatch.setattr(report, "GOAL", None)
+    if command == "uvx unblunder":
+        monkeypatch.setattr(cli, "cli_command", lambda: command)
     common = ["--data", str(data), "--work", str(work), "--out", str(out), "--depth", "6", "--workers", "4", "--engine", sf]
     main(["start", "Martin9987", *common, "--last", "3", "--no-hints"])
     printed = capsys.readouterr().out
     assert fetched == [("martin9987", "chesscom")]
     assert "analysing your rapid games (18 of 20)" in printed  # the most-played time class, picked without a flag
     assert "start: done" in printed and f"report      {out}/report.html" in printed
-    assert "uv run unblunder refresh\n" in printed.replace("   (fetches and reviews only new games)", "")
+    assert f"  study app   {command} web serve\n" in printed
+    assert f"  later       {command} refresh   (fetches and reviews only new games)\n" in printed
     assert len(list((work / "review").glob("*.json"))) == 3
     assert (out / "report.html").exists() and (out / "patterns.md").exists() and (work / "critical_positions.jsonl").exists()
     assert not (work / "hints.jsonl").exists()

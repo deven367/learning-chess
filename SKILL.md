@@ -32,9 +32,9 @@ Use this skill when the user wants their own chess games analyzed. It fetches ev
 4. **Tell the user what it found.** The command ends with a summary block. From it:
    - Read `reports/out/patterns.md` and give the top three patterns: the name, how often it happened, what to practice and the one habit.
    - Give the path of the full report, `reports/out/report.html`.
-   - Offer the study app: `uvx unblunder web serve`, plus `--time-class` when the summary shows it. The summary prints commands as `uv run unblunder …`, the form for a clone; outside one, swap `uv run` for `uvx`. It serves on http://127.0.0.1:8765/ and has no login, so keep it on this machine or a private network.
+   - Offer the study app: run the `study app` command that `start` prints (for example `uvx unblunder web serve`, plus `--time-class` when shown). It serves on http://127.0.0.1:8765/ and has no login, so keep it on this machine or a private network.
 
-5. **Later updates.** `uvx unblunder refresh` (the summary's `later` command, with `uv run` swapped for `uvx` outside a clone) fetches new games and reviews only those.
+5. **Later updates.** Run the `later` command that `start` prints (for example `uvx unblunder refresh`) to fetch new games and review only those.
 
 ## Rules
 
