@@ -1,20 +1,25 @@
-# User game data (re-fetchable from the public chess.com API)
+# User game data (re-fetchable from the public Chess.com and Lichess APIs)
 /data/
+
 # Analysis outputs
 reports/out/
 work/
+
 # Python
 __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
-# Engines / model weights
+
+# Engines and model weights
 bin/
 models/
 *.safetensors
+
+# Study app build
 /web/dist/
 
-# study-app smoke artefacts
+# Study app smoke artefacts
 /web/tests/shots/
 /web/tests/tmp_progress*.json
 /web/tests/.profiles/

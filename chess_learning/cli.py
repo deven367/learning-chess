@@ -148,7 +148,10 @@ def cmd_start(args):
         find_stockfish(args.engine)
     except SystemExit:
         print("start: no Stockfish found; downloading one into bin/", flush=True)
-        if subprocess.run(["bash", str(SCRIPTS / "get_stockfish.sh")]).returncode != 0:
+        if subprocess.run(
+            ["bash", str(SCRIPTS / "get_stockfish.sh")],
+            env={**os.environ, "PYTHON": sys.executable},
+        ).returncode != 0:
             sys.exit("start: could not download Stockfish for this system. Install it (`brew install stockfish`, "
                      "`sudo apt install stockfish`) or pass --engine PATH, then run this again.")
         args.engine = str(SCRIPTS.parent / "bin" / "stockfish")

@@ -13,7 +13,7 @@ Use this skill when the user wants their own chess games analysed. It fetches ev
 
 1. **Ask only what is missing.** You need the username and the site (chess.com or lichess). If the user already gave both, ask nothing. Never guess a username.
 
-2. **Get the code** (skip this if you are already inside a clone):
+2. **Get the code.** Skip `git clone` if you are already inside a clone, but still run `uv sync`:
 
    ```bash
    git clone https://github.com/deven367/learning-chess && cd learning-chess
@@ -29,9 +29,9 @@ Use this skill when the user wants their own chess games analysed. It fetches ev
    uv run chess-learning start <username> --site lichess   # lichess
    ```
 
-   It downloads Stockfish if none is installed (Linux x86-64), fetches the games, picks the time class the player plays most, reviews their 500 most recent games of it, and writes the report. The review is the slow step: do not interrupt it. Everything is cached, so running the command again is safe and quick.
+   If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). It fetches the games, picks the time class the player plays most, reviews their 500 most recent games of it, and writes the report. Let the review finish. Everything is cached, so running the command again is safe and quick.
 
-   - `could not download Stockfish` (macOS, ARM): install it (`brew install stockfish`, `sudo apt install stockfish`) and run the command again.
+   - If you see `could not download Stockfish`, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`. Use the same fallback for other platforms or offline setup.
    - `no games for <username>`: check the spelling and the site with the user.
    - Options: `--time-class blitz` (or `rapid`, `bullet`, `classical`, `daily`), `--last N` (`0` reviews every game), `--workers N`, `--no-hints`.
    - The report is titled "Road to <goal>". The goal defaults to the next round hundred at least 150 above the current rating. For the user's own goal, put `--goal` before the subcommand: `uv run chess-learning --goal 1800 start <username>`.

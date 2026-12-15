@@ -21,7 +21,14 @@ PV_PLIES = 10
 
 
 def find_stockfish(explicit: str | None = None) -> str:
-    for cand in (explicit, os.environ.get("STOCKFISH"), "bin/stockfish", shutil.which("stockfish")):
+    for cand in (
+        explicit,
+        os.environ.get("STOCKFISH"),
+        "bin/stockfish",
+        shutil.which("stockfish"),
+        "/opt/homebrew/bin/stockfish",
+        "/usr/local/bin/stockfish",
+    ):
         if cand and Path(cand).is_file() and os.access(cand, os.X_OK):
             return str(cand)
     raise SystemExit("Stockfish not found: run `bash scripts/get_stockfish.sh` or pass --engine / $STOCKFISH")

@@ -1,0 +1,62 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install Python
+        run: uv python install 3.11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      - name: Install Stockfish on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y stockfish
+          echo "/usr/games" >> "$GITHUB_PATH"
+
+      - name: Check Stockfish on Linux
+        if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          stockfish=$(command -v stockfish)
+          echo "STOCKFISH=$stockfish" >> "$GITHUB_ENV"
+          bash scripts/get_stockfish.sh --print-asset
+
+      - name: Install and check Stockfish on macOS
+        if: runner.os == 'macOS'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/get_stockfish.sh
+          bin/stockfish quit </dev/null
+          echo "STOCKFISH=$PWD/bin/stockfish" >> "$GITHUB_ENV"
+
+      - name: Python tests
+        run: uv run pytest -q
+
+      - name: Web tests
+        run: node --test 'web/tests/*.test.mjs'

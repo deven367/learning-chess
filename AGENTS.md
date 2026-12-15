@@ -11,7 +11,7 @@ Guide for coding agents working in this repo. People should start with [README.m
 When someone asks you to set this up or to analyse their games, follow [SKILL.md](SKILL.md). In short:
 
 1. You need their username and the site (chess.com or lichess). Ask only for what they have not told you; never guess.
-2. Run `uv sync`, then `uv run chess-learning start <username>` (add `--site lichess` for lichess). It gets Stockfish, fetches the games, picks their most-played time class, reviews the 500 most recent games and writes the report. Let it finish; it is cached, so re-running is cheap.
+2. With Git and `uv` installed, run `uv sync`, then `uv run chess-learning start <username>` (add `--site lichess` for lichess). If Stockfish is missing, `start` downloads it to `bin/` on Linux (x86-64 / ARM64) and macOS (Apple Silicon & Intel). For other platforms or offline setup, use a separately installed Stockfish (`brew install stockfish` on macOS or `sudo apt install stockfish` on Debian or Ubuntu) or pass `--engine PATH`. The command fetches the games, picks their most-played time class, reviews the 500 most recent games and writes the report. Let it finish. The review cache makes later runs cheap.
 3. Tell them their top three patterns from `reports/out/patterns.md`, point them at `reports/out/report.html`, and offer the `study app` command that `start` prints.
 4. Later updates: the `later` command that `start` prints (`uv run chess-learning refresh`).
 
@@ -41,14 +41,16 @@ chess_learning/web.py        study app bundle and server
 scripts/                     fetch_chesscom_games.py, fetch_lichess_games.py, get_stockfish.sh
 web/static/, web/tests/      study app and its tests
 docs/                        patterns.md, refresh.md, study-app.md; index.html = landing page (GitHub Pages)
+deploy/                      systemd and macOS launchd user jobs for weekly refresh
 SKILL.md                     the skill people install into their agent
+.github/workflows/tests.yml  CI: pytest and Node.js tests on Linux and macOS
 ```
 
 ## Tests
 
 ```bash
 STOCKFISH=$PWD/bin/stockfish uv run pytest -q
-node --test web/tests/
+node --test 'web/tests/*.test.mjs'
 ```
 
 Run both before you call a change done.
