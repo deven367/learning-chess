@@ -20,7 +20,7 @@ When someone asks you to set this up or to analyze their games, follow [SKILL.md
 - Stockfish is the ground truth for what counts as a mistake. LLM text (`queen/` output) only explains and can be wrong; never present it as fact.
 - `data/`, `work/`, `reports/out/`, `web/dist/` and `bin/` hold a person's games, caches and binaries. They are gitignored. Never commit them.
 - chess.com removed several puzzle themes in September 2026. Do not invent theme names, and keep the lichess fallback for every pattern. See [docs/patterns.md](docs/patterns.md).
-- The study app in `web/static/` is frozen: bug fixes only.
+- The study app in `web/static/` is frozen: bug fixes and lightweight external-analysis handoff only.
 - The web server has no login. Bind it to loopback or a private network.
 - Both fetchers are stdlib-only and the package depends only on `chess`. Do not add runtime dependencies without a clear reason.
 - `queen/` is the author's cluster-specific setup. The main pipeline must keep working without it.
